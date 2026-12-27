@@ -21,7 +21,72 @@ def _refs(value: Any, default: List[str], label: str) -> List[str]:
     return sorted(values)
 
 
+RELEASE_STAGES = ("prepublish", "release_readback", "install_readback", "postpublish_audit")
+
+
+def validate_release_stages(state: Any) -> None:
+    goal = state.goal or {}
+    stages = {}
+    active = {task.id: task for task in state.active_tasks()}
+    for task in state.tasks.values():
+        stage = task.release_stage
+        if stage not in RELEASE_STAGES:
+            raise GTError("任务 %s release_stage 无效。" % task.id)
+        if stage == "prepublish":
+            continue
+        if goal.get("phase") != "release" and not (goal.get("flags") or {}).get("release"):
+            raise GTError("后置任务只允许在 release 目标。")
+        if not task.active:
+            raise GTError("不能取消已登记的发布后置任务。")
+        if stage in stages:
+            raise GTError("每个发布后置角色只允许一个任务。")
+        stages[stage] = task.id
+        expected_kind = "review" if stage == "postpublish_audit" else "ops"
+        required = (task.exit_condition or {}).get("required_receipt_types") or []
+        if (task.kind != expected_kind or task.tdd or not task.owner or not task.validator
+                or not task.deps or "review" not in required
+                or (expected_kind == "ops" and "evidence" not in required)):
+            raise GTError("后置任务 %s 必须为专用 ops/review、独立评审及显式退出回执，不能包含实现/TDD。" % task.id)
+    if not stages:
+        return
+    if any(not t.active for t in state.tasks.values()):
+        raise GTError("有已取消任务的目标不能加入分阶段发布以缩小原门禁。")
+    for task in active.values():
+        deps = set(task.deps) | {t.id for t in active.values() if t.parent == task.id}
+        if task.release_stage == "prepublish":
+            if any(active[d].release_stage != "prepublish" for d in deps if d in active):
+                raise GTError("发布前任务不能依赖发布后置任务。")
+        elif task.parent or any(t.parent == task.id for t in active.values()):
+            raise GTError("发布后置任务不能作为父子聚合任务。")
+    pre = {t.id for t in active.values() if t.release_stage == "prepublish"}
+    pub = stages.get("release_readback")
+    if not pub or not pre:
+        raise GTError("发布后置链需要 release_readback 及显式发布前依赖。")
+    # Cover every active preparation node, including aggregate children, not merely one predecessor.
+    reached = set()
+    pending = list(active[pub].deps)
+    while pending:
+        dep = pending.pop()
+        if dep not in active or dep in reached:
+            continue
+        reached.add(dep)
+        pending.extend(active[dep].deps)
+        pending.extend(t.id for t in active.values() if t.parent == dep)
+    if not pre <= reached:
+        raise GTError("release_readback 缺少全部发布前依赖闭包：%s。" % ", ".join(sorted(pre - reached)))
+    ins = stages.get("install_readback")
+    audit = stages.get("postpublish_audit")
+    if ins and pub not in active[ins].deps:
+        raise GTError("install_readback 必须依赖 release_readback。")
+    if audit and not ({pub} | ({ins} if ins else set())) <= set(active[audit].deps):
+        raise GTError("postpublish_audit 必须依赖发布及已声明安装回读。")
+
+
 def compile_state(state: Any) -> Dict[str, Any]:
+    validate_release_stages(state)
+    stages = {t.release_stage for t in state.active_tasks()}
+    if stages - {"prepublish"} and "postpublish_audit" not in stages:
+        raise GTError("分阶段发布计划必须登记最终独立审计。")
     goal = state.goal or {}
     if not goal.get("id") or not str(goal.get("title") or "").strip():
         raise GTError("任务图缺少当前目标及其请求。")
@@ -129,6 +194,34 @@ def exit_problems(state: Any, task: Any, dependency: bool = False) -> List[str]:
               "review": bool(task.reviews and task.reviews[-1].get("verdict") == "pass"
                              and (task.reviews[-1].get("binds") or {}).get("graph_digest") == graph["sha256"])}
     problems = ["任务 %s 的退出条件缺少当前 %s 回执。" % (task.id, kind) for kind in required if not checks[kind]]
+    if task.release_stage in ("release_readback", "install_readback"):
+        from .completion import asset_set_digest
+        builds = [r for r in state.receipts.values() if r.get("kind") == "build" and r.get("passed")
+                  and not r.get("manual") and r.get("artifacts") and r.get("id") not in state.retired]
+        kind = "release" if task.release_stage == "release_readback" else "install"
+        build = builds[-1] if builds else None
+        candidates = [r for r in good if r.get("kind") == kind and build
+                      and r.get("assets_digest") == asset_set_digest(build) and r.get("seq", 0) > build.get("seq", 0)
+                      and r.get("source_digest") == build.get("source_digest")]
+        if kind == "install":
+            release_id = next((d for d in task.deps if state.tasks[d].release_stage == "release_readback"), None)
+            releases = [r for r in state.receipts.values() if r.get("task") == release_id
+                        and r.get("kind") == "release" and r.get("passed") and not r.get("manual")
+                        and r.get("assets_digest") == asset_set_digest(build or {}) and r.get("id") not in state.retired
+                        and r.get("graph_digest") == graph["sha256"]]
+            candidates = [r for r in candidates if releases and r.get("seq", 0) > releases[-1].get("seq", 0)]
+        latest_review = task.reviews[-1] if task.reviews else {}
+        if not candidates:
+            problems.append("任务 %s 缺少绑定当前构建资产、按阶段顺序执行的 %s 命令回执。" % (task.id, kind))
+        elif latest_review.get("seq", 0) <= candidates[-1].get("seq", 0):
+            problems.append("任务 %s 需要在最新阶段命令回执之后独立复核。" % task.id)
+    if task.release_stage == "postpublish_audit":
+        seq = (task.reviews[-1] if task.reviews else {}).get("seq", 0)
+        for dep in graph["tasks"][task.id]["dependencies"]:
+            if state.tasks[dep].release_stage != "prepublish":
+                reviewed = state.tasks[dep].reviews
+                if not reviewed or seq <= reviewed[-1].get("seq", 0):
+                    problems.append("最终审计必须晚于后置任务 %s 的独立评审。" % dep)
     if any(r.get("task") == task.id for r in state.open_failures()):
         problems.append("任务 %s 仍有未闭合的失败命令。" % task.id)
     latest_green = state.latest_green(task.id)

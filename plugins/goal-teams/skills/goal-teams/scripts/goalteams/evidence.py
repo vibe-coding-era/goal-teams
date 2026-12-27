@@ -379,7 +379,7 @@ def _run(ctx: Ctx, state: State, task_id: Optional[str], kind: str, name: Option
     outs = _output_rels(ctx, list(outputs), cwd)
     exclude = checks.red_tests(state, task) if task is not None else []
 
-    last_build = checks.latest_build(state) if kind == "release" else None
+    last_build = checks.latest_build(state) if kind in ("release", "install") else None
 
     def build(result: Dict[str, Any], facts: Dict[str, Any]) -> Dict[str, Any]:
         data = dict(facts, task=task_id, kind=kind, name=name, passed=result["exit_code"] == 0, **(extra or {}))

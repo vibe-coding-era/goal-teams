@@ -113,6 +113,22 @@ def cmd_dispatch(ctx: Ctx) -> int:
     seen_state = op["state"]
     goal_id = ctx.goal_id()
 
+    def check_stage_gate(current: State) -> None:
+        if not any(t.release_stage != "prepublish" for t in current.tasks.values()) or op["action"] not in ("tag", "release", "install"):
+            return
+        if op["idempotency"] != "once" or seen_state != "prepared":
+            raise GTError("分阶段 tag/release/install 必须是尚未执行的 once 意图；先回读对账。", code=EXIT.blocked)
+        if any(o["id"] != op["id"] and o.get("action") == op["action"] and
+               o.get("target") == op["target"] and o.get("state") == "confirmed"
+               for o in current.operations.values()):
+            raise GTError("已有相同目标的确认回执；不重复发布。", code=EXIT.blocked)
+        from . import checks
+        verdict = checks.judge(ctx.project, current, release=True, published=op["action"] == "install", dispatch_intent=op["id"])
+        if not verdict.ok:
+            raise GTError("发布或安装前门禁未通过：\n- " + "\n- ".join(verdict.reasons), code=EXIT.blocked)
+
+    check_stage_gate(state)
+
     def expect(current: State) -> None:
         """Under the lock: only one dispatch wins; a concurrent one sees the state moved and stops."""
         ctx.expect_same_goal(goal_id)(current)
@@ -120,6 +136,8 @@ def cmd_dispatch(ctx: Ctx) -> int:
         if now.get("state") != seen_state:
             raise GTError("%s 在此期间已变成 %s：另一个进程已经执行或改变了它，本次不执行。" % (op["id"], now.get("state")),
                           code=EXIT.conflict)
+        _grant_for(ctx, current, op["action"])
+        check_stage_gate(current)
 
     ctx.append("operation.dispatched", {"id": op["id"], "cmd": list(args.cmd), "pid": os.getpid()}, expect=expect)
     result, log = _run_logged(ctx, args.cmd, args.timeout, "%s-dispatch" % op["id"])
@@ -220,12 +238,15 @@ def reconcile_pending(ctx: Ctx, timeout: Optional[float]) -> List[str]:
     return lines
 
 
-def completion_reasons(state: State) -> Tuple[List[str], List[str]]:
+def completion_reasons(state: State, dispatch_intent: Optional[str] = None) -> Tuple[List[str], List[str]]:
     """``(reasons, notes)`` about external operations for the completion contract."""
     reasons: List[str] = []
     notes: List[str] = []
     for op in state.operations.values():
         if op["state"] == "confirmed":
+            continue
+        if op["id"] == dispatch_intent and op["state"] == "prepared" and op["action"] in ("tag", "release", "install"):
+            notes.append("当前精确发布/安装意图尚未执行：%s。" % op["id"])
             continue
         text = "外部操作 %s（%s → %s）%s" % (op["id"], op.get("action"), op.get("target"), {
             "prepared": "已登记未执行", "dispatched": "已派发、结果未记录（可能中断）：先 gt operation reconcile",

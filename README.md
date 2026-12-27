@@ -5,7 +5,7 @@
 作者：肉山@TGO 杭州
 
 <!-- goal-teams-release:start -->
-当前版本：**V2.95** · [GitHub 发行页](https://github.com/vibe-coding-era/goal-teams/releases/tag/v2.95.0) · [更新记录](CHANGELOG.md)
+当前版本：**V2.95** · [GitHub 发行页](https://github.com/vibe-coding-era/goal-teams/releases/tag/v2.95.1) · [更新记录](CHANGELOG.md)
 <!-- goal-teams-release:end -->
 
 Goal Teams 是面向 Codex 和 Claude Code 的团队协作交付 Skill。由一个 Goal Lead 把目标拆成可验证的任务，协调 `goal_*` 成员子代理完成需求、实现、测试、评审和发布。整个过程用 `gt` 命令行工具记账，汇报里的每个数字都来自真实记录。

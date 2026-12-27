@@ -13,7 +13,7 @@ __all__ = ["Task", "State", "reduce", "DEFAULT_ROUNDS", "STRUCTURAL_KEYS", "TERM
 
 DEFAULT_ROUNDS = {"discussion": 1, "small": 1, "medium": 3, "large": 5, "direct": 1, "tracked": 3}
 STRUCTURAL_KEYS = {"deps", "parent", "scopes", "accept", "exit", "validator", "owner", "tdd", "kind", "artifacts",
-                   "budget", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition"}
+                   "budget", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition", "release_stage"}
 TERMINAL = {"accepted", "cancelled"}
 # Events the reducer knows; anything else is reported, never silently applied (AC14).
 KNOWN_SCHEMAS = ("goal-teams/event@1", "goal-teams/event@2")

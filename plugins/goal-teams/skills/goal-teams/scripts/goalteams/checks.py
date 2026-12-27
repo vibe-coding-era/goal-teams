@@ -408,7 +408,7 @@ def release_phase(state: State) -> bool:
 
 
 def judge(project: Project, state: State, release: bool = False, published: Optional[bool] = None,
-          capabilities: Optional[Dict[str, Any]] = None) -> CompletionResult:
+          capabilities: Optional[Dict[str, Any]] = None, dispatch_intent: Optional[str] = None) -> CompletionResult:
     """The shared judgement. A release-phase goal always needs its release gates and the readback
     (``published=None`` means: decided by the goal); only ``gt check --release`` asks the narrower
     pre-publish question with ``published=False``."""
@@ -420,7 +420,7 @@ def judge(project: Project, state: State, release: bool = False, published: Opti
     release = release or phase
     published = phase if published is None else published
     gates = policy.gates_of(snapshot.goal, snapshot.config)
-    return completion.evaluate(snapshot, gates, capabilities, now_iso(), release=release, published=published)
+    return completion.evaluate(snapshot, gates, capabilities, now_iso(), release=release, published=published, dispatch_intent=dispatch_intent)
 
 
 def artifact_drift(project: Project, receipt: Dict[str, Any]) -> List[str]:
