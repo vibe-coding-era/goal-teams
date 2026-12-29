@@ -76,6 +76,22 @@ class CheckTests(unittest.TestCase):
 
 
 class BoundaryTests(unittest.TestCase):  # AC33 (decisions D1/D2)
+    def test_only_named_plans_are_shared(self):
+        from unittest import mock
+        shared = ["docs/planning/可信交付与研发RSI开发提示词.md", "docs/planning/可信交付与研发RSI/开发计划.json"]
+        private = ["docs/planning/draft.md", "docs/planning/可信交付与研发RSI/results.json",
+                   "docs/notes.md", "develops/test.md", ".goal-teams/ledger.jsonl"]
+        with mock.patch.object(check, "tracked_files", return_value=shared):
+            ok, details = check.check_layout()
+            self.assertTrue(ok, details)
+        with mock.patch.object(check, "tracked_files", return_value=shared + private):
+            ok, details = check.check_layout()
+            self.assertFalse(ok)
+            for name in private:
+                self.assertIn(name, "\n".join(details))
+            for name in shared:
+                self.assertNotIn(name, "\n".join(details))
+
     def test_local_only_folders_are_refused_and_the_readme_block_is_checked(self):
         from unittest import mock
         real = check.tracked_files()

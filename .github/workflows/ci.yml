@@ -211,11 +211,11 @@ jobs:
           python - <<'PY'
           import subprocess
           from pathlib import Path
-          from tools import release
+          from tools import check, release
 
           root = Path.cwd()
           tracked = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
-          forbidden = [p for p in tracked if p and p.split("/")[0] in {"docs", "develops", ".goal-teams"}]
+          forbidden = check.local_only_paths(tracked)
           if forbidden:
               raise SystemExit("Local-only paths are tracked: " + ", ".join(forbidden))
           warned = set()
