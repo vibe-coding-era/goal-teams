@@ -96,6 +96,14 @@ class ReceiptBinding(unittest.TestCase):
         self.assertEqual(red["outcome"], "red_invalid")
         self.assertNotEqual(repo.gt("tdd", "confirm", red["id"], "--expect", "absent_fixture_gt_296").returncode, 0)
 
+        mismatch = repo.gt("tdd", "red", "A", "--test", "test_missing.py", "--expect", "AssertionError",
+                           "--", sys.executable, "-m", "unittest", "test_missing")
+        self.assertEqual(mismatch.returncode, 1)
+        red = [e["data"] for e in repo.events() if e["type"] == "tdd.red"][-1]
+        self.assertEqual(red["outcome"], "red_expect_mismatch", "preserve failure classification")
+        self.assertNotEqual(repo.gt("tdd", "confirm", red["id"], "--expect", "absent_fixture_gt_296").returncode, 0)
+        self.assertFalse(any(e["type"] == "tdd.confirm" and e["data"].get("matched") for e in repo.events()))
+
     def test_unbound_manual_pass_does_not_raise_assurance(self):
         repo = self.repo
         repo.ok("goal", "manual", "--done", "signed")

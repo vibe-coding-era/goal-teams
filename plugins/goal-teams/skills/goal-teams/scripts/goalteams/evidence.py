@@ -217,6 +217,12 @@ INVALID_RED = dict(NOT_RUN)
 INVALID_RED[124] = "命令超时"
 
 
+def _discovery_error(cmd: List[str], output: str) -> bool:
+    return bool(re.search(r"(?m)^(?:ModuleNotFoundError|ImportError|SyntaxError):", output)
+                or ("-m" in cmd and re.search(
+                    r"(?im)^.*python(?:w|[0-9.]*)?(?:\.exe)?: (?:No module named|Error while finding module)", output)))
+
+
 def cmd_tdd_red(ctx: Ctx) -> int:
     runner.check_pattern(ctx.args.expect)
     if not ctx.args.test:
@@ -235,15 +241,14 @@ def cmd_tdd_red(ctx: Ctx) -> int:
 
     def build(result: Dict[str, Any], facts: Dict[str, Any]) -> Dict[str, Any]:
         matched = runner.expect_matches(result["_output"], ctx.args.expect)
-        discovery_error = re.search(r"(?m)^(?:ModuleNotFoundError|ImportError|SyntaxError):", result["_output"])
-        missing_module = ("-m" in ctx.args.cmd and re.search(
-            r"(?im)^.*python(?:w|[0-9.]*)?(?:\.exe)?: (?:No module named|Error while finding module)", result["_output"]))
-        if result["timed_out"] or result["exit_code"] in INVALID_RED or discovery_error or missing_module:
+        if result["timed_out"] or result["exit_code"] in INVALID_RED:
             outcome = RED_INVALID
         elif result["exit_code"] == 0:
             outcome = "red_unexpected_pass"
         elif matched is False:
             outcome = "red_expect_mismatch"
+        elif _discovery_error(ctx.args.cmd, result["_output"]):
+            outcome = RED_INVALID
         elif matched is True:
             outcome = RED_VERIFIED
         else:
@@ -290,6 +295,8 @@ def cmd_tdd_confirm(ctx: Ctx) -> int:
     text = log.read_text(encoding="utf-8", errors="replace")
     body = text.split("\n\n", 1)[1] if "\n\n" in text else text
     own = "\n".join(line for line in body.splitlines() if not line.startswith(("# exit:", "[gt] ")))
+    if _discovery_error(receipt.get("cmd") or [], own):
+        raise GTError("测试导入或解析错误，不能确认为 Red。", code=EXIT.unverified)
     matched = bool(runner.expect_matches(own, ctx.args.expect))
     data = {"red": receipt["id"], "task": receipt.get("task"), "expect": ctx.args.expect, "matched": matched,
             "note": ctx.args.note, "log_sha256": receipt.get("log_sha256")}
@@ -522,7 +529,8 @@ def cmd_run(ctx: Ctx) -> int:
     runner.print_tail(result, "\n".join(lines + [_run_label(receipt)]))
     if receipt.get("invalid"):
         return EXIT.usage
-    if receipt.get("late"):
+    # A replaced goal keeps the command's exit status. Its receipt stays in foreign_receipts.
+    if receipt.get("late") and receipt["late"] != "goal_replaced":
         return EXIT.unverified
     return EXIT.ok if receipt["passed"] else EXIT.unverified
 
