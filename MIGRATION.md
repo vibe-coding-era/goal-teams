@@ -1,3 +1,10 @@
+# V2.95.1 阶段化发布迁移
+
+- 旧计划/旧账本缺少 `release_stage` 时仍是 prepublish，默认字段不改变历史任务规格摘要和冻结图。不得直接重标旧任务或取消待验收任务以让检查变绿。
+- 新的 release 目标在一次 `gt plan apply` 中声明前置任务，以及 kind=ops 的 `release_readback`、可选的 `install_readback`、kind=review 的 `postpublish_audit`。后置角色必须有独立 validator、显式退出条件（ops: evidence+review；audit: review）与正确依赖；前置不能依赖后置。现有旧目标有分期循环时保留真实历史，由操作者授权另立真实目标，不改写既有账本。
+- `gt check --release` 仅在前置任务与所有准备门禁通过且后置未执行时允许发布。按授权和一次性操作流程执行，发布后实际以对应任务运行 `gt run R2 --kind release -- <公开回读命令>`，若需安装则 `gt run I2 --kind install -- <安装校验命令>`，逐项独立复核并最终审计，`gt finish` 必须完整通过。手工/affected 不替代实际阶段回执；不明操作先对账。staged tag/release/install 的 operation dispatch 均在锁内复核；先真实公开回读并独立审查 R2，再登记一次性安装意图派发，I2/V2 仍未完成。不能先启动 I2 或手工跳过检查。
+- 新的后置字段进入冻结图规格，旧客户端不理解的新图应拒绝完成判定；不要用旧工具写新阶段账本。不需要将旧账本转换或迁移到新的阶段字段。版本变更不等于发布。
+
 # 升级到 V2.95
 
 V2.95 以提供的 V2.9 源码包为主体，只保留 V2.68 的任务图与细粒度预算约束，并修复完成判定、发行身份、安装预览和检查边界问题。源码版本不等于已经发布；远端发布与真实宿主验收需分别验证。V2.7/V2.9 的提交历史和发布状态不能由源码 ZIP 单独证明。V2.68 及更早的内容保留在 git tag 里（如 `v2.68`），需要时 `git checkout v2.68` 查看。

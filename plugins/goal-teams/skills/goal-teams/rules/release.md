@@ -39,7 +39,7 @@ title: 发布规则
 
 ## 收尾
 
-- 发布前：`gt check --release` 通过，才执行外部写入。
+- 发布前：`gt check --release` 通过，才执行外部写入。分阶段目标用 plan JSON 声明 `release_stage`：缺省 prepublish；后置 release_readback、install_readback（可选）为 ops，postpublish_audit 为 review。后置依赖前置并按顺序，独立验证人和退出回执必须明确。已登记任务不可重标；新图保留全量任务，只有未执行后置不阻塞发布前准入；发布回读须传递依赖全部前置任务。分阶段 tag/release 按准备检查→登记 once 意图→锁内复核派发→对账→后置任务执行，禁止先启动后置再发版。安装意图同样 once、锁内判定：须有声明的 install_readback、当前发布回读及独立评审，通过后才执行并回读安装。旧任务仍按原门禁。
 - 发布后：回读（`gt run - --kind release`）通过，才说"已发布"。发布类目标用 `gt finish` 结束时，gt 会要求回读通过。
 - 同时写明仍未验证的轴，例如运行验证和业务验证。
 - 发布的产物、命令和回读结果追加到 `.goal-teams/memory.md` 的"决策"一节。

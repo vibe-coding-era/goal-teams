@@ -45,6 +45,7 @@ class Task:
     tdd: bool = False
     kind: str = "code"
     artifacts: List[str] = field(default_factory=list)
+    release_stage: str = "prepublish"
     state: str = "pending"
     prior_state: Optional[str] = None
     reason: Optional[str] = None
@@ -74,14 +75,18 @@ class Task:
 
     def spec(self) -> Dict[str, Any]:
         """The fields a review vouches for besides the files (R01)."""
-        return {k: getattr(self, k) for k in SPEC_FIELDS}
+        spec = {k: getattr(self, k) for k in SPEC_FIELDS}
+        # Omitting the conservative default preserves historical graph/review digests.
+        if self.release_stage != "prepublish":
+            spec["release_stage"] = self.release_stage
+        return spec
 
 
 SPEC_FIELDS = ("accept", "exit", "validator", "owner", "deps", "scopes", "kind", "tdd", "artifacts", "parent",
                "budget", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition")
 # Task fields a plan file or ``gt task add`` may set.
 TASK_INPUT_FIELDS = ("id", "title", "parent", "owner", "validator", "deps", "priority", "scopes", "accept", "exit",
-                     "budget", "tdd", "kind", "artifacts", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition")
+                     "budget", "tdd", "kind", "artifacts", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition", "release_stage")
 
 
 @dataclass

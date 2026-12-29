@@ -24,8 +24,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: test (ubuntu-latest, Python 3.9)
-            os: ubuntu-latest
+          - name: test (ubuntu-24.04, Python 3.9)
+            os: ubuntu-24.04
             python: "3.9"
             shard: 0
             shard_count: 1

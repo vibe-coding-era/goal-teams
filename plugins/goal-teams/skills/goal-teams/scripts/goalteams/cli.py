@@ -348,6 +348,8 @@ def cmd_auth_check(ctx: Ctx) -> int:
 # --------------------------------------------------------------------------- tasks
 def _graph_task_args(args) -> Dict[str, Any]:
     fields = {}
+    if getattr(args, "release_stage", None) is not None:
+        fields["release_stage"] = args.release_stage
     for flag, key in (("consumer", "consumer_refs"), ("requirement", "requirement_refs"), ("forbid", "forbidden_scope")):
         value = getattr(args, flag, None)
         if value is not None:
@@ -490,6 +492,8 @@ def cmd_task_cancel(ctx: Ctx) -> int:
     task = ctx.task(ctx.args.id)
     if task.state == "accepted":
         raise GTError("%s 已验收，不能取消。" % task.id)
+    if any(t.release_stage != "prepublish" for t in ctx.state().tasks.values()):
+        raise GTError("已登记分阶段发布任务，不能取消任务来缩小门禁。")
     _set_state(ctx, task, "cancelled", reason=ctx.args.reason)
     out(ctx, "%s → 已取消：%s（计划升为 r%d；取消不缩小完成分母，汇报会列出）" % (
         task.id, ctx.args.reason, ctx.state(refresh=True).plan["revision"]))
@@ -837,6 +841,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--artifact", action="append")
     p.add_argument("--tdd", action="store_true")
     p.add_argument("--kind", choices=KINDS)
+    p.add_argument("--release-stage", choices=("prepublish", "release_readback", "install_readback", "postpublish_audit"))
     for flag in ("--consumer", "--requirement", "--forbid"):
         p.add_argument(flag, action="append")
     p.add_argument("--budget-json")
@@ -849,6 +854,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--add-artifact", action="append")
     p.add_argument("--tdd", choices=("on", "off"))
     p.add_argument("--kind", choices=KINDS)
+    p.add_argument("--release-stage", choices=("prepublish", "release_readback", "install_readback", "postpublish_audit"))
     for flag in ("--consumer", "--requirement", "--forbid"):
         p.add_argument(flag, action="append")
     p.add_argument("--budget-json")

@@ -5,7 +5,7 @@ English | [中文](README.md)
 Author: 肉山@TGO Hangzhou
 
 <!-- goal-teams-release:start -->
-Current version: **V2.95** · [GitHub Release](https://github.com/vibe-coding-era/goal-teams/releases/tag/v2.95.0) · [Changelog](CHANGELOG.md)
+Current version: **V2.95** · [GitHub Release](https://github.com/vibe-coding-era/goal-teams/releases/tag/v2.95.1) · [Changelog](CHANGELOG.md)
 <!-- goal-teams-release:end -->
 
 Goal Teams is a team-delivery Skill for Codex and Claude Code. A Goal Lead turns your goal into verifiable tasks, then coordinates `goal_*` member subagents through requirements, implementation, testing, review and release. The `gt` command-line tool keeps the books, so every number in a report comes from a real record.

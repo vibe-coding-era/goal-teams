@@ -162,7 +162,7 @@ def _runs(snapshot: Snapshot, kind: str, digest_field: str = "source_digest") ->
 
 def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,
              capabilities: Optional[Dict[str, Any]] = None, now: Optional[str] = None,
-             release: bool = False, published: bool = False) -> CompletionResult:
+             release: bool = False, published: bool = False, dispatch_intent: Optional[str] = None) -> CompletionResult:
     """Judge one snapshot. ``release`` adds the pre-publish gates even when the goal's phase is
     development; ``published`` also needs a passing readback on the current source."""
     goal = snapshot.goal
@@ -203,7 +203,25 @@ def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,
         reasons.append("有 %d 条命令已开始但没有回执（可能被中断，或仍在运行）：%s；当前检查结束前不能关闭目标" % (
             len(state.running), "；".join("seq %d %s %s" % (seq, r.get("kind"), " ".join(r.get("cmd") or [])[:60])
                                          for seq, r in list(state.running.items())[:5])))
-    tasks = state.active_tasks()
+    all_tasks = state.active_tasks()
+    staged = any(t.release_stage != "prepublish" for t in all_tasks)
+    prepublish = release and not published and staged and not graph_invalid
+    dispatch_op = state.operations.get(dispatch_intent or "", {})
+    preinstall = bool(release and published and staged and not graph_invalid and
+                      dispatch_op.get("action") == "install" and dispatch_op.get("state") == "prepared")
+    tasks = all_tasks
+    if prepublish or preinstall:
+        later_stages = ("install_readback", "postpublish_audit") if preinstall else (
+            "release_readback", "install_readback", "postpublish_audit")
+        deferred = [t for t in all_tasks if t.release_stage in later_stages and t.state == "pending"
+                    and not t.reviews and not any(r.get("task") == t.id for r in state.receipts.values())]
+        tasks = [t for t in all_tasks if t not in deferred]
+        if deferred:
+            notes.append("合法发布后置任务待执行（未验收）：%s" % ", ".join(t.id for t in deferred))
+        if preinstall and not any(t.release_stage == "install_readback" for t in all_tasks):
+            reasons.append("未声明 install_readback：不能在发布目标中派发安装。")
+        if any(t.release_stage in later_stages and t not in deferred for t in all_tasks):
+            reasons.append("发布或安装后置任务已开始或有回执；先核对现状，不得重复执行。")
     if not tasks:
         reasons.append("没有登记任务")
     plan_gate = gates["plan"]
@@ -285,6 +303,13 @@ def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,
         if diff.get("hidden"):
             reasons.append("有 %d 个文件被设为 assume-unchanged/skip-worktree，gt 看不到它们的改动：%s" % (
                 len(diff["hidden"]), ", ".join(diff["hidden"][:8])))
+        if prepublish or preinstall:
+            from .util import matches_any
+            scopes = [p for t in tasks if t.release_stage == "prepublish" for p in t.scopes]
+            changed = {r["path"] for r in diff.get("changed", [])} | set(diff.get("untracked", []))
+            uncovered = sorted(p for p in changed - set(diff.get("artifacts", [])) if not matches_any(p, scopes))
+            if uncovered:
+                reasons.append("发布前改动未被前置任务范围覆盖：%s" % ", ".join(uncovered[:8]))
         if diff.get("out_of_scope"):
             reasons.append("越界改动 %d 个文件：%s" % (len(diff["out_of_scope"]), ", ".join(diff["out_of_scope"][:8])))
             gate_status["scope"] = "failed"
@@ -410,9 +435,19 @@ def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,
     passes.extend(criteria_passes)
 
     from .operations import completion_reasons
-    op_reasons, op_notes = completion_reasons(state)
+    # Only the exact, still-prepared tag/release intent being dispatched may be pending here.
+    # Every other operation goes through the ordinary judgement and unknown-state guard.
+    op_reasons, op_notes = completion_reasons(state, dispatch_intent if prepublish or preinstall else None)
     notes.extend(op_notes)
-    gate_status["operations"] = "not_required" if not state.operations else ("failed" if op_reasons else "passed")
+    if prepublish or preinstall:
+        replay_kinds = ("install",) if preinstall else ("release", "install")
+        if any(r.get("kind") in replay_kinds and r.get("passed") for r in state.receipts.values()):
+            op_reasons.append("已存在发布或安装回读；先对账，不得重复执行。")
+        uncertain = [op["id"] for op in state.operations.values() if op["state"] in ("dispatched", "executed", "unknown")
+                     or (op["action"] in replay_kinds and op["state"] == "confirmed")]
+        if uncertain:
+            op_reasons.append("发布或安装前仍有未对账/已执行外部操作：%s" % ", ".join(uncertain))
+    gate_status["operations"] = "failed" if op_reasons else ("passed" if state.operations else "not_required")
     engineering_reasons = list(reasons)
     engineering_ok = not engineering_reasons
     reasons.extend(op_reasons)

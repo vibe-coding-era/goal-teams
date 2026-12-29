@@ -120,6 +120,14 @@ def normalize_task(raw: Dict[str, Any], existing: Optional[Task] = None) -> Dict
     if kind not in KINDS:
         raise GTError("任务 %s 的 kind 必须是 %s" % (task_id, "|".join(KINDS)))
     data["kind"] = kind
+    stage = raw.get("release_stage", existing.release_stage if existing else "prepublish")
+    from .graph_contract import RELEASE_STAGES
+    if stage not in RELEASE_STAGES:
+        raise GTError("任务 release_stage 无效。")
+    if existing and stage != existing.release_stage:
+        raise GTError("已登记任务的 release_stage 不可重标；保留原阶段及证据。")
+    if stage != "prepublish":
+        data["release_stage"] = stage
     if data["owner"] and data["owner"] == data["validator"]:
         raise GTError("任务 %s 的负责人和验证人不能是同一个成员。" % task_id)
     if task_id in data["deps"]:
@@ -141,6 +149,8 @@ def validate_task_set(ctx: Ctx, extra_events: List[Dict[str, Any]], strict_error
     warnings; raises on structural errors (unknown dependency, cycle, duplicate, same owner/validator)."""
     state = trial(ctx.project.events(), extra_events)
     errors, warnings = plan_problems(state)
+    from .graph_contract import validate_release_stages
+    validate_release_stages(state)
     structural = [e for e in errors if any(key in e for key in ("成环", "依赖不存在", "父任务不存在", "相同", "没有任务"))]
     if structural:
         raise GTError("计划无效：\n- " + "\n- ".join(structural), hint="没有写入任何事件；修正后重试。")
@@ -257,6 +267,8 @@ def add_task(ctx: Ctx, raw: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
 def edit_task(ctx: Ctx, task: Task, changes: Dict[str, Any]) -> List[str]:
     if not changes:
         raise GTError("没有要修改的字段。")
+    if changes.get("release_stage", task.release_stage) != task.release_stage:
+        raise GTError("已登记任务的 release_stage 不可重标；保留原阶段及证据。")
     owner = changes.get("owner", task.owner)
     validator = changes.get("validator", task.validator)
     if owner and owner == validator:
