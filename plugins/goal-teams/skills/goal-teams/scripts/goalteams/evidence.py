@@ -218,9 +218,16 @@ INVALID_RED[124] = "命令超时"
 
 
 def _discovery_error(cmd: List[str], output: str) -> bool:
-    return bool(re.search(r"(?m)^(?:ModuleNotFoundError|ImportError|SyntaxError):", output)
-                or ("-m" in cmd and re.search(
-                    r"(?im)^.*python(?:w|[0-9.]*)?(?:\.exe)?: (?:No module named|Error while finding module)", output)))
+    """Reject loader failures both at collection and when revisiting a mismatched Red."""
+    if re.search(r"(?m)^(?:ModuleNotFoundError|ImportError|SyntaxError|IndentationError|TabError):", output):
+        return True
+    if re.search(r"(?im)^.*python(?:w|[0-9.]*)?(?:\.exe)?: (?:can't open file|No module named|Error while finding module)", output):
+        return True
+    if re.search(r'(?m)^ERROR: .*\bunittest\.loader\._FailedTest\b|^\s*File ".*[/\\]unittest[/\\]loader\.py", line ', output):
+        return True
+    # An invalid unittest invocation or uncaught exception can exit before a result exists.
+    return (any(cmd[i:i+2] == ["-m", "unittest"] for i in range(len(cmd)-1))
+            and not re.search(r"(?m)^Ran [1-9][0-9]* tests? in ", output))
 
 
 def cmd_tdd_red(ctx: Ctx) -> int:

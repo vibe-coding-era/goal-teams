@@ -104,6 +104,31 @@ class ReceiptBinding(unittest.TestCase):
         self.assertNotEqual(repo.gt("tdd", "confirm", red["id"], "--expect", "absent_fixture_gt_296").returncode, 0)
         self.assertFalse(any(e["type"] == "tdd.confirm" and e["data"].get("matched") for e in repo.events()))
 
+        repo.write("test_empty.py", "import unittest\n")
+        repo.write("test_indent.py", "def test_one():\npass\n")
+        repo.write("test_tab.py", "def test_one():\n\tpass\n        pass\n")
+        repo.write("test_bad_load.py", "raise RuntimeError('load failed')\n")
+        for signature, args in [
+            ("AttributeError", ["-m", "unittest", "test_empty.NoSuchClass"]),
+            ("IndentationError", ["-m", "unittest", "test_indent"]),
+            ("TabError", ["-m", "unittest", "test_tab"]),
+            ("RuntimeError", ["-m", "unittest", "test_bad_load"]),
+            ("can't open file", ["missing-script-296.py"]),
+        ]:
+            for direct in (True, False):
+                with self.subTest(signature=signature, direct=direct):
+                    result = repo.gt("tdd", "red", "A", "--test", "test_empty.py",
+                                     "--expect", signature if direct else "AssertionError",
+                                     "--", sys.executable, *args)
+                    record = [e["data"] for e in repo.events() if e["type"] == "tdd.red"][-1]
+                    self.assertIn(signature, (repo.path / record["log"]).read_text(encoding="utf-8"))
+                    self.assertNotEqual(result.returncode, 0, "loader failure must not certify Red")
+                    self.assertEqual(record["outcome"], "red_invalid" if direct else "red_expect_mismatch")
+                    confirm = repo.gt("tdd", "confirm", record["id"], "--expect", signature)
+                    self.assertNotEqual(confirm.returncode, 0, "loader failure must not certify Red")
+                    self.assertFalse(any(e["type"] == "tdd.confirm" and e["data"]["red"] == record["id"]
+                                         for e in repo.events()))
+
     def test_unbound_manual_pass_does_not_raise_assurance(self):
         repo = self.repo
         repo.ok("goal", "manual", "--done", "signed")
