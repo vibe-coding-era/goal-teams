@@ -4,6 +4,7 @@ import io
 import json
 import os
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -52,12 +53,26 @@ class Ownership(unittest.TestCase):
         p = Project(repo.path)
         env = {"GT_SUBSESSION":"1", "GT_LOOP_EPOCH":"1", "GT_LOOP_GOAL":"G1",
                "GT_LOOP_GOAL_SEQ":str(repo.events()[-1]["seq"])}
+        env.update(GT_LOOP_PROJECT=p.manifest()["project"]["id"], GT_LOOP_ROOT=str(p.root.resolve()),
+                   GT_LOOP_DEADLINE="2099-01-01T00:00:00Z", GT_LOOP_END=str(time.monotonic()+120))
         def lease(epoch):
             p.append("loop.lease", {"epoch":epoch, "deadline_at":"2099-01-01T00:00:00Z"}, "lead")
         def propose(binding):
             return repo.gt("propose", "--kind", "scope", "--text", "change task", env=binding).returncode
         lease(1)
         self.assertEqual(propose(env), 0)
+        other = self.project()
+        other_project = Project(other.path)
+        other_project.append("loop.lease", {"epoch":1, "deadline_at":env["GT_LOOP_DEADLINE"]}, "lead")
+        for key, bad in (("GT_LOOP_ROOT", str(other.path.resolve())), ("GT_LOOP_PROJECT","elsewhere"),
+                         ("GT_LOOP_END", "0"), ("GT_LOOP_END","nan"), ("GT_LOOP_DEADLINE", "")):
+            before = p.read_head()
+            with self.subTest(key=key):
+                self.assertNotEqual(propose(dict(env, **{key:bad})), 0, "stale dispatch accepted")
+                self.assertEqual(p.read_head(), before)
+        head = other_project.read_head()
+        self.assertNotEqual(other.gt("memory","add","foreign",env=env).returncode, 0)
+        self.assertEqual(other_project.read_head(), head)
         lease(2)
         before = p.read_head()
         self.assertNotEqual(propose(env), 0)
@@ -95,6 +110,9 @@ class Ownership(unittest.TestCase):
         self.assertNotEqual(repo.gt(*action).returncode, 0)
         self.assertNotEqual(repo.gt("goal","replacement","--replace").returncode, 0)
         self.assertEqual((repo.path/"effect").read_text(), "x")
+        before = Project(repo.path).read_head()
+        repo.gt("loop", "next", "--stop")
+        self.assertEqual(Project(repo.path).read_head(), before, "stop bypassed pending reconciliation")
         repo.ok("operation","reconcile",op,"--",sys.executable,"-c","assert open('effect').read()=='x'")
         repo.ok("loop","decide","stop","--outcome","stopped")
         repo.ok("goal", "replacement")

@@ -42,13 +42,13 @@ def _record_command(ctx: Ctx, event_type: str,
     work = ctx.project.work_tree
     spec_at_start = checks.spec_digest(task) if task else None
     identity = {"goal": goal_id, "goal_seq": state.goal_seq, "cwd": _cwd_rel(ctx, cwd),
-                "project_id": ((ctx.project.manifest() or {}).get("project") or {}).get("id"),
+                "project_id": checks.project_id(ctx.project),
                 "name": name if name is not None else getattr(ctx.args, "name", None)}
     if criterion:
         identity.update(criterion)
     epoch = getattr(ctx, "supervisor_epoch", None)
     if control.in_subsession():
-        control.require_dispatch(state)
+        control.require_dispatch(state, project=ctx.project)
         epoch = state.lease["epoch"]
     if epoch is not None:
         identity["epoch"] = epoch
@@ -70,7 +70,8 @@ def _record_command(ctx: Ctx, event_type: str,
 
     def admit(current):
         ctx.expect_same_goal(goal_id)(current)
-        if current.goal_seq != state.goal_seq or not same_criterion(current):
+        if (current.goal_seq != state.goal_seq or not same_criterion(current)
+                or checks.project_id(ctx.project) != identity["project_id"]):
             raise GTError("完成标准已变更，请重新核对。", code=EXIT.conflict)
         if epoch is not None:
             from .supervisor import expect_lease
@@ -115,6 +116,8 @@ def _record_command(ctx: Ctx, event_type: str,
         now_goal = current.goal.get("id") if current.goal else None
         if now_goal != goal_id or current.goal_seq != state.goal_seq:
             late["reason"] = "goal_replaced"
+        elif checks.project_id(ctx.project) != identity["project_id"]:
+            late["reason"] = "project_changed"
         elif started["seq"] not in current.running:
             late["reason"] = "already_settled"
         elif epoch is not None and ((current.lease or {}).get("epoch") != epoch
@@ -167,7 +170,7 @@ def _record_command(ctx: Ctx, event_type: str,
         why = {"goal_closed": "目标已在命令运行期间结束", "spec_changed": "任务规格（验收、验证人、依赖、范围）在命令运行期间变化",
                "task_gone": "任务在命令运行期间被取消", "criterion_changed": "标准已变更",
                "lease_changed": "租约已变更", "already_settled": "命令中断已结算",
-               "goal_replaced": "目标已替换"}[holder["late"]]
+               "project_changed": "项目标识已改变", "goal_replaced": "目标已替换"}[holder["late"]]
         print("gt: ⚠ %s：这条记录（%s）已保存，但不计入当前验收（late=%s）。需要的话在当前规格上重跑。" % (
             why, holder["id"], holder["late"]), file=sys.stderr)
     if changed:

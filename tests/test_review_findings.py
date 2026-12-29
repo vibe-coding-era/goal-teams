@@ -101,7 +101,12 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(repo.gt("propose", "--kind", "scope", "--text", "需要改 README", env=sub).returncode, 4)
         goal = json.loads(repo.ok("--json", "goal", "--show"))
         Project(repo.path).append("loop.lease", {"epoch": 1, "deadline_at": "2099-01-01T00:00:00Z"}, "lead")
+        import time
         sub.update(GT_LOOP_GOAL=goal["id"], GT_LOOP_GOAL_SEQ=str(goal["seq"]), GT_LOOP_EPOCH="1")
+        self.assertEqual(repo.gt("propose", "--kind", "scope", "--text", "缺少项目", env=sub).returncode, 4)
+        sub.update(GT_LOOP_PROJECT=Project(repo.path).manifest()["project"]["id"],
+                   GT_LOOP_ROOT=str(repo.path.resolve()), GT_LOOP_END=str(time.monotonic()+120),
+                   GT_LOOP_DEADLINE="2099-01-01T00:00:00Z")
         self.assertEqual(repo.gt("propose", "--kind", "scope", "--text", "需要改 README", env=sub).returncode, 0)
         self.assertEqual(repo.gt("goal", "--show", env=sub).returncode, 0)
         self.assertEqual(repo.gt("run", "-", "--kind", "release", "--", *TRUE, env=sub).returncode, 3)

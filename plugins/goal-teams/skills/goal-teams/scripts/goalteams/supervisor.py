@@ -231,8 +231,9 @@ def expect_lease(epoch: int) -> Callable[[State], None]:
     return check
 
 
-def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str) -> Dict[str, Any]:
-    state = ctx.state()
+def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str,
+               state: State, binding: Dict[str, str]) -> Dict[str, Any]:
+    # Compare the original admission snapshot, even when graph preparation refreshed the context.
     current = state.lease
     if current and current.get("status") == "active":
         alive = pid_alive(int(current.get("pid") or 0))
@@ -241,12 +242,14 @@ def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str) ->
                 current.get("epoch"), current.get("pid"), current.get("host"), current.get("ts")), code=EXIT.blocked)
     epoch = int((current or {}).get("epoch") or 0) + 1
     data = {"epoch": epoch, "pid": os.getpid(), "host": host, "budget": budget, "deadline_at": deadline_at,
-            "operator_budget": control.budget_of(state),
+            "operator_budget": control.budget_of(state), "project_id": binding["GT_LOOP_PROJECT"],
             "takeover_from": (current or {}).get("epoch") if current and current.get("status") == "active" else None}
 
     def expect(now: State) -> None:
         lease = now.lease
-        if lease != current or now.control != state.control or consumed(now) != consumed(state):
+        if binding != control.project_binding(ctx.project) or now.control != state.control:
+            raise GTError("项目或控制面已变更，请重新核对预算。", code=EXIT.conflict)
+        if lease != current or consumed(now) != consumed(state):
             raise GTError("另一个监督器刚刚取得了租约（epoch %s）。" % (lease or {}).get("epoch"), code=EXIT.conflict)
 
     ctx.append("loop.lease", data, expect=expect)
@@ -257,7 +260,8 @@ def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str) ->
 def cmd_loop_run(ctx: Ctx) -> int:
     args = ctx.args
     control.require_operator("gt loop run")
-    state = ctx.active_goal_required()
+    state = admission = ctx.active_goal_required()
+    binding = control.project_binding(ctx.project)
     from . import adapters
     try:
         adapter = adapters.get(args.host, args.host_arg or [])
@@ -289,9 +293,9 @@ def cmd_loop_run(ctx: Ctx) -> int:
     if state.active_tasks():
         # A real supervisor execution has the same graph admission as run/task start/packet.
         state = graph_contract.ensure_frozen(ctx)
-    if state.lease != last_lease or consumed(state) != used:
+    if state.control != admission.control or state.lease != last_lease or consumed(state) != used:
         raise GTError("监督器预算快照已过期。", code=EXIT.conflict)
-    lease = take_lease(ctx, args.host, budget, deadline_at)
+    lease = take_lease(ctx, args.host, budget, deadline_at, admission, binding)
     epoch = lease["epoch"]
     clock = Deadline(deadline_at, remaining, started)
     ctx.supervisor_epoch = epoch
@@ -300,7 +304,7 @@ def cmd_loop_run(ctx: Ctx) -> int:
     rounds_used = used["rounds"]
     outcome = "stopped"
     detail = ""
-    env = {control.SUBSESSION_ENV: "1", "GT_LOOP_EPOCH": str(epoch), "GT_LOOP_GOAL": ctx.goal_id() or "",
+    env = {**binding, control.SUBSESSION_ENV: "1", "GT_LOOP_EPOCH": str(epoch), "GT_LOOP_GOAL": ctx.goal_id() or "",
            "GT_LOOP_GOAL_SEQ": str(state.goal_seq), "GT_LOOP_END": str(clock.end),
            "GT_LOOP_DEADLINE": deadline_at}
     try:

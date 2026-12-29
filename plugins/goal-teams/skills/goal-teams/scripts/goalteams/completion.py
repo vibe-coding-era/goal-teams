@@ -65,6 +65,7 @@ def criterion_status(snapshot: Snapshot, criterion: Dict[str, Any]) -> Tuple[str
         runs = [r for r in state.criterion_runs(cid) if not r.get("manual")
                 and list(r.get("cmd") or []) == list(criterion["check"])
                 and r.get("criterion_digest") == item_digest(text)
+                and ("goal_seq" not in r or (r.get("project_id") and r["project_id"] == snapshot.goal.get("project_id")))
                 and _bound_start(state, r)]
         if not runs:
             return "not_run", "%s：还没有运行 --check 命令（gt finish 会运行）" % cid, None
@@ -79,6 +80,9 @@ def criterion_status(snapshot: Snapshot, criterion: Dict[str, Any]) -> Tuple[str
         if any(a.get("item") == cid for a in state.acceptances):
             return "stale", "%s 的验收已过期：完成标准发生变化。" % cid, None
         return "not_run", "%s：缺少验收（gt goal accept --item %s --result pass --quote \"<用户原话>\"）" % (cid, cid), None
+    if "goal_seq" in accepted and (not accepted.get("project_id")
+                                   or accepted["project_id"] != snapshot.goal.get("project_id")):
+        return "stale", "%s：人工验收与项目不匹配" % cid, None
     binds = accepted.get("binds") or {}
     level = "self_reported"
     if accepted.get("result") != "pass":

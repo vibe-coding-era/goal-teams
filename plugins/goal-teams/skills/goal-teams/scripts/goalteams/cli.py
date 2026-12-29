@@ -123,7 +123,6 @@ def _routing_from_args(args: argparse.Namespace, current: Optional[Dict[str, Any
 
 
 def _criteria_from_args(args: argparse.Namespace, state: Any) -> List[Dict[str, Any]]:
-    """Pair within the current operation only. Missing trailing commands mean manual items."""
     if args.edit_done and len(args.edit_done) != 1:
         raise GTError("一次只可编辑一项完成标准。")
     if sum(bool(v) for v in (args.done, args.add_done, args.edit_done, args.show)) > 1:
@@ -168,6 +167,8 @@ def cmd_goal(ctx: Ctx) -> int:
     criteria = _criteria_from_args(args, state)
     routing = any((args.mode, args.size, args.domain, args.impact, args.release, args.risk,
                    args.require, args.agent, args.ui))
+    if args.show and (args.rounds is not None or args.downgrade or args.reason is not None):
+        raise GTError("--show 只读。")
     if (args.show or args.manual) and routing:
         raise GTError("查看或人工纠错不能同时修改路由。")
     if args.show:
@@ -189,7 +190,7 @@ def cmd_goal(ctx: Ctx) -> int:
         out(ctx, "\n".join(lines), dict(goal, suspect_criteria=state.suspect_criteria))
         return EXIT.ok
     updating = args.add_done or args.edit_done or (not args.title and routing)
-    if updating and (args.done or args.rounds or args.replace):
+    if updating and (args.done or args.rounds is not None or args.replace):
         raise GTError("更新时不能同时新建标准、设置轮次或替换目标。")
     if updating:
         control.guard_subsession_write("gt goal 的完成标准、风险与模式修改")
@@ -208,7 +209,7 @@ def cmd_goal(ctx: Ctx) -> int:
                 raise GTError("tracked 不会自动降回 direct。", hint="如果用户明确要求，加 --downgrade --reason \"...\"。")
             if facts["risk"] == "normal" and state.goal.get("risk") == "high" and not args.downgrade:
                 raise GTError("风险只会自动上调。", hint="如果用户明确要求降级，加 --downgrade --reason \"...\"。")
-            if args.downgrade and not args.reason:
+            if args.downgrade and not (args.reason or "").strip():
                 raise GTError("降级需要 --reason 说明用户的要求。")
             described = routes.describe(facts["mode"], facts["risk"], facts["domains"], facts["impact"], facts["phase"],
                                         facts["user_requirements"], ctx.config)

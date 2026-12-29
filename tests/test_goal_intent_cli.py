@@ -152,6 +152,8 @@ class Intent(unittest.TestCase):
                      ["--add-done", " "], ["--add-done", "item", "--check", "'"], ["--check", "true"],
                      edit + ["--check", "x", "--check", "y"], edit + ["--check", " "],
                      edit + ["--manual", "--downgrade", "--reason", "cannot discard explicit check"],
+                     ["--show", "--rounds", "3"], ["--show", "--downgrade"],
+                     ["--show", "--reason", "unused"], ["--add-done", "x", "--rounds", "0"],
                      ["--add-done", "item", "--done", "another"]):
             with self.subTest(args=args):
                 head = Project(r.path).read_head()

@@ -183,6 +183,10 @@ def spec_digest(task: Task) -> str:
     return sha256_text(canonical_json(task.spec()))
 
 
+def project_id(project: Project):
+    return ((project.manifest() or {}).get("project") or {}).get("id")
+
+
 def record_acceptance(ctx: Any, data: Dict[str, Any]) -> None:
     """Bind a quoted conclusion to exactly the item and source shown to the operator."""
     from .util import EXIT, GTError
@@ -190,12 +194,13 @@ def record_acceptance(ctx: Any, data: Dict[str, Any]) -> None:
     state = ctx.active_goal_required()
     cid = data["item"]
     binds = data["binds"]
-    data.update(assurance="self_reported", goal=state.goal["id"], goal_seq=state.goal_seq,
+    data.update(assurance="self_reported", project_id=project_id(ctx.project), goal=state.goal["id"], goal_seq=state.goal_seq,
                 binding_seq=state.binding_seqs[cid])
 
     def check(current: State) -> None:
         item = next((c for c in current.goal["criteria"] if c["id"] == cid), None)
         if (not item or item.get("check") or current.binding_seqs.get(cid) != data["binding_seq"]
+                or not data["project_id"] or project_id(ctx.project) != data["project_id"]
                 or item_digest(item["text"]) != binds["item_digest"]
                 or Live(ctx.project, current).source() != binds["source_digest"]):
             raise GTError("验收项或源码已改变，请重新核对原始引述。", code=EXIT.conflict)
@@ -411,7 +416,7 @@ def collect(project: Project, state: State, live: Optional[Live] = None) -> Snap
         )
     build = latest_build(state)
     drift = artifact_drift(project, build) if build else []
-    return Snapshot(goal, live.source(), live.code(), facts, live_diff(project, state, live=live), project.verify(), drift,
+    return Snapshot(dict(goal, project_id=project_id(project)), live.source(), live.code(), facts, live_diff(project, state, live=live), project.verify(), drift,
                     project.config(), project.tree_label(), worktree_note, sorted(live.areas.generated), {}, state)
 
 

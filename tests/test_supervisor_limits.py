@@ -105,6 +105,28 @@ class Limits(unittest.TestCase):
         self.assertEqual(dry["deadline_at"], original, "control change renewed deadline")
         self.assertEqual(dry["budget"]["minutes"], 1)
 
+        import contextlib
+        import io
+        import os
+        from goalteams import cli
+        from goalteams.adapters.fake import FakeAdapter
+        current = self.prepare([None])
+        original_probe = FakeAdapter.probe
+
+        def shrink(adapter):
+            current.ok("control", "set", "--minutes", "1", "--rounds", "1")
+            return original_probe(adapter)
+
+        with patch.object(FakeAdapter, "probe", shrink), patch.dict(os.environ, GT_FAKE_HOST=self.host), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            result = cli.main(["--root", str(current.path), "loop", "run", "--host", "fake"])
+        self.assertFalse(any(e["type"] == "loop.lease" for e in current.events()), "stale budget taken")
+        self.assertEqual(result, 4)
+        self.execute()
+        lease = next(e["data"] for e in current.events() if e["type"] == "loop.lease")
+        self.assertEqual((lease["budget"]["minutes"], lease["budget"]["rounds"]), (1, 1))
+        self.assertEqual(lease["project_id"], Project(current.path).manifest()["project"]["id"])
+
     def test_expiry_after_admission_still_settles(self):
         import time
         from tests.test_plan_commit import fixture, task

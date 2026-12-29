@@ -77,17 +77,18 @@ class Ctx:
         from . import control, operations
         receipt = completed_run and event_type in ("run", "tdd.red", "tdd.green")
         if not receipt:
-            control.require_dispatch(self.state())
+            control.require_dispatch(self.state(), project=self.project)
 
         def checker(events: List[Dict[str, Any]]) -> None:
             current = reduce(events)
             if not receipt:
-                control.require_dispatch(current)
+                control.require_dispatch(current, project=self.project)
                 if _instance(current) != self._owner:
                     raise GTError("目标在此期间被替换或结束，请重新执行。", code=EXIT.conflict)
                 if control.in_subsession():
-                    self.project.time_guard = lambda kind, stamp: control.require_dispatch(current, stamp)
-            if event_type in ("goal", "goal.finished") or (event_type == "loop.decide" and data.get("outcome")):
+                    self.project.time_guard = lambda kind, stamp: control.require_dispatch(current, stamp, self.project)
+            if (event_type in ("goal", "goal.finished") or (event_type == "loop.decide" and data.get("outcome"))
+                    or (event_type == "loop.next" and data.get("stop"))):
                 operations.require_settled(current)
             if event_type == "goal":
                 active = current.goal and current.goal.get("status") == "active"
@@ -238,7 +239,7 @@ def ensure_direct_state(ctx: Ctx, task_id: Optional[str], tdd: bool = False, tit
     from . import routes, control
     if control.in_subsession():
         ctx.project.require()
-        control.require_dispatch(ctx.state())
+        control.require_dispatch(ctx.state(), project=ctx.project)
     from .util import now_iso
     created = False
     project = ctx.project

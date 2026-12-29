@@ -1,6 +1,7 @@
 import json
 import shlex
 import sys
+import time
 import unittest
 
 from tests.test_gt import GT, Repo, Project
@@ -36,6 +37,21 @@ class ReceiptBinding(unittest.TestCase):
             self.assertEqual((record["name"], record["cmd"], record["cwd"]), ("C1", replacement, "."))
         repo.ok("rerun")
         self.assertEqual(json.loads(repo.gt("--json", "check").stdout)["criteria"][0]["status"], "passed")
+        project = Project(repo.path)
+        manifest = project.manifest()
+        foreign = dict(manifest, project=dict(manifest["project"], id="other-project"))
+        project._atomic_json(project.manifest_path, foreign)
+        changed = json.loads(repo.gt("--json", "check").stdout)
+        self.assertNotEqual(changed["criteria"][0]["status"], "passed", "foreign receipt counted")
+        project._atomic_json(project.manifest_path, manifest)
+        change = ("from pathlib import Path;import json;p=Path('.goal-teams/manifest.json');"
+                  "m=json.loads(p.read_text(encoding='utf-8'));m['project']['id']='other-project';"
+                  "p.write_text(json.dumps(m),encoding='utf-8')")
+        result = repo.gt("run", "A", "--kind", "affected", "--", sys.executable, "-c", change)
+        self.assertEqual([e["data"] for e in repo.events() if e["type"] == "run"][-1]["late"], "project_changed")
+        self.assertNotIn("Traceback", result.stderr, "late diagnostic crashed")
+        self.assertIn("late=project_changed", result.stderr)
+        project._atomic_json(project.manifest_path, manifest)
         nested = [sys.executable, str(GT), "goal", "second", "--replace"]
         repo.gt("run", "A", "--kind", "affected", "--", *nested)
         last = [e["data"] for e in repo.events() if e["type"] == "run"][-1]
@@ -58,6 +74,8 @@ class ReceiptBinding(unittest.TestCase):
         p = Project(repo.path)
         env = {"GT_SUBSESSION": "1", "GT_LOOP_GOAL": "G1", "GT_LOOP_EPOCH": "1",
                "GT_LOOP_GOAL_SEQ": str(repo.events()[-1]["seq"])}
+        env.update(GT_LOOP_PROJECT=p.manifest()["project"]["id"], GT_LOOP_ROOT=str(p.root.resolve()),
+                   GT_LOOP_END=str(time.monotonic()+120), GT_LOOP_DEADLINE="2099-01-01T00:00:00Z")
         p.append("loop.lease", {"epoch": 1, "deadline_at": "2099-01-01T00:00:00Z"}, "lead")
         script = ("import sys;sys.path.insert(0,%r);from goalteams.ledger import Project;"
                   "from pathlib import Path;Project(Path.cwd()).append('loop.lease.end',{'epoch':1},'lead')")
@@ -88,6 +106,11 @@ class ReceiptBinding(unittest.TestCase):
         repo.ok("goal", "accept", "--item", "C1", "--result", "pass", "--quote", "confirmed")
         current = json.loads(repo.gt("--json", "check").stdout)["criteria"][0]
         self.assertEqual((current["status"], current["assurance"]), ("passed", "self_reported"))
+        project = Project(repo.path)
+        manifest = project.manifest()
+        project._atomic_json(project.manifest_path, dict(manifest, project=dict(manifest["project"], id="other")))
+        changed = json.loads(repo.gt("--json", "check").stdout)
+        self.assertNotEqual(changed["criteria"][0]["status"], "passed", "foreign quote counted")
 
     def test_missing_runner_not_red(self):
         self.repo.write("test.py", "assert False")
