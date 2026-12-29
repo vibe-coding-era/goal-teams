@@ -12,7 +12,7 @@
 
 V2.95 采用 V2.9 的单一运行时、direct/tracked、CLI、安装和发行结构；仅任务图与细粒度预算保留前代约束，接入同一个 ledger。不能重新引入旧 Generation/Host 全栈。计划准入、冻结 exact-set、DAG、范围与 forbidden scope、预算和退出条件均须有实际执行消费者与负向测试。
 
-本仓开发 worktree 和临时生成物只放仓库根 `develops/`；过程文档、测试日志与凭证只放根 `docs/`，两者不跟踪、不安装、不打包。历史保留在 Git，不删除已有本地记录。
+本仓开发 worktree 和临时生成物只放仓库根 `develops/`。过程文档、测试日志与凭证只放根 `docs/`，这些本地资料不跟踪。只有根 `.gitignore` 逐个列出的 `docs/planning/` 规划文件随 Git 同步。`docs/` 和 `develops/` 均不安装、不打包。保留已有本地记录。
 
 ## 目录与来源
 

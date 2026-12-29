@@ -1,0 +1,621 @@
+{
+  "schema": "goal-teams/plan@1",
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "验收结算与独立预期",
+      "deps": [],
+      "priority": "P0",
+      "owner": "goal_backend",
+      "validator": "goal_sqa",
+      "scopes": [
+        "tools/acceptance.py",
+        "tests/intent_cases.json",
+        "tests/plan_interleavings.json",
+        "tests/test_acceptance_contract.py"
+      ],
+      "accept": "三种输出的结论与退出码一致。独立预期保留 24 个计分、1 个语义观察和 12 个交错场景。",
+      "exit": "独立预期不依赖生产配对器。真实通过、失败、跳过、缺失、异常和部分覆盖均已核对。",
+      "budget": {
+        "work_units": 20,
+        "attempts": 8,
+        "revalidations": 12,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C1"
+      ],
+      "consumer_refs": [
+        "criterion:C1"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T02",
+      "title": "账本写入与提交时限",
+      "deps": [
+        "T01"
+      ],
+      "priority": "P0",
+      "owner": "goal_backend",
+      "validator": "goal_reviewer",
+      "scopes": [
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/ledger.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/util.py",
+        "tests/test_ledger_tx.py",
+        "tests/test_commit_boundary.py"
+      ],
+      "accept": "一次加锁内完成事实复查与最后写入检查。超时不产生达成事件，新语义可阻止旧版误写。",
+      "exit": "链头、journal、旧格式读取、版本能力拦截与故障恢复对照通过。",
+      "budget": {
+        "work_units": 32,
+        "attempts": 12,
+        "revalidations": 20,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C2"
+      ],
+      "consumer_refs": [
+        "criterion:C2"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T03",
+      "title": "规格、归属与消费重建",
+      "deps": [
+        "T01"
+      ],
+      "priority": "P0",
+      "owner": "goal_backend",
+      "validator": "goal_reviewer",
+      "scopes": [
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/models.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/state.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/graph_budget.py",
+        "tests/test_projection_contract.py"
+      ],
+      "accept": "规格字段只有一份定义。旧事件可读，消费可重建，目标实例与每条标准的当前绑定可区分。",
+      "exit": "状态重放保持旧事件的编号和摘要语义，异常消费不能被修订清除。",
+      "budget": {
+        "work_units": 32,
+        "attempts": 12,
+        "revalidations": 20,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C3"
+      ],
+      "consumer_refs": [
+        "criterion:C3"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T04",
+      "title": "计划原子提交与就绪判定",
+      "deps": [
+        "T02",
+        "T03"
+      ],
+      "priority": "P0",
+      "owner": "goal_backend",
+      "validator": "goal_performance",
+      "scopes": [
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/planning.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/graph_contract.py",
+        "tools/bench_ledger.py",
+        "tests/test_plan_commit.py",
+        "tests/test_readiness_engine.py"
+      ],
+      "accept": "计划提交保护最新验收、预算和人工修改。按具体动作算就绪，汇合图只在本快照复用前驱结果。",
+      "exit": "十二个交错场景均符合预期。图、预算、禁止范围、出口、正常分支与性能对照都符合方案。",
+      "budget": {
+        "work_units": 40,
+        "attempts": 14,
+        "revalidations": 26,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C4"
+      ],
+      "consumer_refs": [
+        "criterion:C4"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T05",
+      "title": "目标创建、派发与操作边界",
+      "deps": [
+        "T02",
+        "T03"
+      ],
+      "priority": "P0",
+      "owner": "goal_backend",
+      "validator": "goal_security",
+      "scopes": [
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/context.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/control.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/operations.py",
+        "tests/test_goal_ownership.py"
+      ],
+      "accept": "自动与显式建目标共用写入条件。派出后切换目标、轮换租约或终止，旧会话不能污染当前工作。",
+      "exit": "同一目标合法工作正常。无越权提案，未知外部结果只能对账，不能重复执行。",
+      "budget": {
+        "work_units": 32,
+        "attempts": 12,
+        "revalidations": 20,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C5"
+      ],
+      "consumer_refs": [
+        "criterion:C5"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T06",
+      "title": "验收回执、文档复审与迟到处理",
+      "deps": [
+        "T04",
+        "T05"
+      ],
+      "priority": "P0",
+      "owner": "goal_backend",
+      "validator": "goal_reviewer",
+      "scopes": [
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/checks.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/completion.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/evidence.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/run_recovery.py",
+        "tests/test_receipt_binding.py",
+        "tests/test_stale_exits.py"
+      ],
+      "accept": "回执匹配当前标准、源码、任务与派发。要求评审的退出条件不能因过期而消失。",
+      "exit": "判定与依赖共享出口，保留首次失败、迟到记录和中断记录。全部负例均有正常对照。",
+      "budget": {
+        "work_units": 40,
+        "attempts": 14,
+        "revalidations": 26,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C6"
+      ],
+      "consumer_refs": [
+        "criterion:C6"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T07",
+      "title": "总截止时间与无进展停止",
+      "deps": [
+        "T06"
+      ],
+      "priority": "P0",
+      "owner": "goal_backend",
+      "validator": "goal_performance",
+      "scopes": [
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/supervisor.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/finishing.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/runner.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/adapters/base.py",
+        "tests/test_supervisor_limits.py",
+        "tests/test_semantic_progress.py"
+      ],
+      "accept": "总时限覆盖轮末补跑及达成提交。重复结果、往复缺口、仅待人工分别停止，真实进度能继续。",
+      "exit": "可控时钟和真实子进程对照通过，手动收尾语义保留，租约接管不续期。",
+      "budget": {
+        "work_units": 36,
+        "attempts": 12,
+        "revalidations": 24,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C7"
+      ],
+      "consumer_refs": [
+        "criterion:C7"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T08",
+      "title": "命令入口、路由与统一展示",
+      "deps": [
+        "T07"
+      ],
+      "priority": "P0",
+      "owner": "goal_backend",
+      "validator": "goal_sqa",
+      "scopes": [
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/cli.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/policy.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/routes.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/render.py",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/hook.py",
+        "tests/test_goal_intent_cli.py",
+        "tests/test_admission_views.py"
+      ],
+      "accept": "显式配对覆盖新建、追加和编辑。旧调用有明确迁移。所有展示、任务包与启动按同一操作条件解释。",
+      "exit": "执行完整独立样本，保留旧兼容差异。三种路径、状态来源、双语报告和错误提示一致。",
+      "budget": {
+        "work_units": 44,
+        "attempts": 16,
+        "revalidations": 28,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C8"
+      ],
+      "consumer_refs": [
+        "criterion:C8"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T09",
+      "title": "研发 RSI 离线判定",
+      "deps": [
+        "T01"
+      ],
+      "priority": "P1",
+      "owner": "goal_backend",
+      "validator": "goal_sqa",
+      "scopes": [
+        "tools/rsi.py",
+        "tests/rsi_cases.json",
+        "tests/test_rsi_decision.py"
+      ],
+      "accept": "维护侧对冻结输入作一次比较。证据完整可结案，退步被拒，证据不足暂缓。绝不自动采用或改权限。",
+      "exit": "缺失、重复、泄题、耗尽、同分、局部丢失、候选更好和二代对照均有固定输入测试。",
+      "budget": {
+        "work_units": 32,
+        "attempts": 12,
+        "revalidations": 20,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C9"
+      ],
+      "consumer_refs": [
+        "criterion:C9"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T10",
+      "title": "规则减重与评测说明",
+      "deps": [
+        "T08",
+        "T09"
+      ],
+      "priority": "P1",
+      "owner": "goal_agent_product_manager",
+      "validator": "goal_reviewer",
+      "scopes": [
+        "plugins/goal-teams/skills/goal-teams/rules/work.md",
+        "plugins/goal-teams/skills/goal-teams/rules/tracked.md",
+        "plugins/goal-teams/skills/goal-teams/rules/agent-dev.md",
+        "plugins/goal-teams/skills/goal-teams/templates/requirement-card.md",
+        "plugins/goal-teams/skills/goal-teams/templates/test-plan.md",
+        "plugins/goal-teams/skills/goal-teams/templates/acceptance.md",
+        "plugins/goal-teams/skills/goal-teams/agents/openai.yaml",
+        "plugins/goal-teams/evals/README.md",
+        "plugins/goal-teams/evals/comparison.md",
+        "tests/test_entry_guidance.py"
+      ],
+      "accept": "删除按文件数升级和重复教程，保留操作证据、独立评审与授权约束。评测与采用范围分开写清。",
+      "exit": "手写范围内的帮助、规则、模板和评测说明通过一致性检查。数据由原生成器投影。",
+      "budget": {
+        "work_units": 24,
+        "attempts": 8,
+        "revalidations": 16,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C10"
+      ],
+      "consumer_refs": [
+        "criterion:C10"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T11",
+      "title": "矩阵检查与跨平台门禁",
+      "deps": [
+        "T10"
+      ],
+      "priority": "P1",
+      "owner": "goal_backend",
+      "validator": "goal_sqa",
+      "scopes": [
+        "tools/check.py",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "tests/test_tools.py",
+        "tests/test_integration_checks.py"
+      ],
+      "accept": "能逐项校验 AC01–AC36 的引用和证据，缺失或不实声明会被拦下。建立同一提交的发布门禁。",
+      "exit": "先在现有矩阵与独立反例上验证拦截机制。新测试引用由 T12 统一登记，不触发发布。",
+      "budget": {
+        "work_units": 28,
+        "attempts": 10,
+        "revalidations": 18,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C11"
+      ],
+      "consumer_refs": [
+        "criterion:C11"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    },
+    {
+      "id": "T12",
+      "title": "版本同步、迁移和候选封板",
+      "deps": [
+        "T11"
+      ],
+      "priority": "P1",
+      "owner": "goal_backend",
+      "validator": "goal_reviewer",
+      "scopes": [
+        "tools/gen.py",
+        "tools/make_examples.py",
+        "tests/acceptance.json",
+        "VERSION",
+        "CHANGELOG.md",
+        "MIGRATION.md",
+        "README.md",
+        "README.en.md",
+        "plugins/goal-teams/skills/goal-teams/SKILL.md",
+        "plugins/goal-teams/skills/goal-teams/scripts/goalteams/__init__.py",
+        "plugins/goal-teams/.claude-plugin/plugin.json",
+        "examples/state/TaskList.md",
+        "examples/state/benchmark.md",
+        "examples/state/loop-review.md",
+        "examples/tracked-*.md",
+        "tests/test_candidate_surface.py"
+      ],
+      "accept": "新测试全部存在后登记 AC 引用。版本区块、身份语和示例一致，入口精简，迁移可操作。",
+      "exit": "版本同步无漂移，README 正文逐字节未变。候选输入冻结后另做完整验证和独立审核。",
+      "budget": {
+        "work_units": 36,
+        "attempts": 12,
+        "revalidations": 24,
+        "context_tokens": 12000
+      },
+      "kind": "code",
+      "tdd": true,
+      "requirement_refs": [
+        "criterion:C12"
+      ],
+      "consumer_refs": [
+        "criterion:C12"
+      ],
+      "forbidden_scope": [
+        "AGENTS.md",
+        "goal-teams.md",
+        "members/**",
+        "plugins/goal-teams/agents/**",
+        "plugins/goal-teams/codex/agents/**",
+        "release/**",
+        "extras/**",
+        "examples/README.md"
+      ],
+      "exit_condition": {
+        "required_receipt_types": [
+          "tdd",
+          "review"
+        ],
+        "on_budget_exhaustion": "replan"
+      }
+    }
+  ]
+}

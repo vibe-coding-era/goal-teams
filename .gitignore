@@ -1,8 +1,23 @@
 .DS_Store
 __pycache__/
 *.pyc
-# Local-only maintainer areas (never tracked, packaged or uploaded).
-/docs/
+# Only named planning inputs are shared. Keep drafts, logs and worktrees local.
+/docs/*
+!/docs/planning/
+/docs/planning/*
+!/docs/planning/可信交付与研发RSI开发提示词.md
+!/docs/planning/工程减熵与研发RSI联合评审.md
+!/docs/planning/工程减熵设计.md
+!/docs/planning/研发RSI试点方案.md
+!/docs/planning/可信交付与研发RSI/
+/docs/planning/可信交付与研发RSI/*
+!/docs/planning/可信交付与研发RSI/版本方案.md
+!/docs/planning/可信交付与研发RSI/版本方案.html
+!/docs/planning/可信交付与研发RSI/实施手册.md
+!/docs/planning/可信交付与研发RSI/开发计划.json
+!/docs/planning/可信交付与研发RSI/验收清单.csv
+!/docs/planning/可信交付与研发RSI/RSI判定样例.json
+!/docs/planning/可信交付与研发RSI/18次盲测试点记录表.csv
 /develops/
 # Release build output (tools/release.py build) and the release workflow's readback.
 /dist/

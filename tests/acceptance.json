@@ -578,9 +578,10 @@
    ],
    "status": "passed",
    "tests": [
-    "test_tools.BoundaryTests.test_local_only_folders_are_refused_and_the_readme_block_is_checked"
+    "test_tools.BoundaryTests.test_local_only_folders_are_refused_and_the_readme_block_is_checked",
+    "test_tools.BoundaryTests.test_only_named_plans_are_shared"
    ],
-   "note": "D1/D2 取默认 B：check.py 拒绝跟踪 docs/、develops/；README 版本区块由 gen.py 写入标记之间"
+   "note": "仅允许跟踪根 .gitignore 逐个列出的 docs/planning/ 规划文件。其他本地记录与 develops/ 保持私有。README 版本区块由 gen.py 写入标记之间。"
   },
   {
    "id": "AC34",

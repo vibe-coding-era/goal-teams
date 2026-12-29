@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 ALLOWED_TOP = {
     ".agents", ".claude-plugin", ".github", ".gitignore", "AGENTS.md", "CHANGELOG.md", "LICENSE",
     "MIGRATION.md", "README.md", "README.en.md", "VERSION", "examples", "extras", "goal-teams.md",
-    "keys", "members", "plugins", "tests", "tools",
+    "docs", "keys", "members", "plugins", "tests", "tools",
 }
 # Bytes. The Lead reads SKILL.md plus the route's rule files; V2.9 keeps direct within 8 KB and
 # tracked within 14 KB of raw bytes (domain add-ons, member packets and resume are reported separately).
@@ -209,6 +209,16 @@ def check_budgets() -> Result:
     return not problems, problems + notes
 
 
+def local_only_paths(files: List[str]) -> List[str]:
+    """Share only literal planning file exceptions from the root .gitignore."""
+    ignore = ROOT / ".gitignore"
+    rules = ignore.read_text(encoding="utf-8").splitlines() if ignore.is_file() else []
+    shared = {line[2:] for line in rules if line.startswith("!/docs/planning/")
+              and line.endswith((".md", ".html", ".json", ".csv"))}
+    return sorted(f for f in files if f.split("/", 1)[0] in {"docs", "develops", ".goal-teams"}
+                  and f not in shared)
+
+
 def check_layout() -> Result:
     files = tracked_files()
     problems = []
@@ -220,10 +230,9 @@ def check_layout() -> Result:
     if versioned:
         problems.append("versioned directories are not allowed (history lives in git tags): %s"
                         % ", ".join(versioned[:10]))
-    # D2: maintainer-local areas never enter git, the package or an install.
-    local_only = sorted(f for f in files if f.startswith(("docs/", "develops/")))
+    local_only = local_only_paths(files)
     if local_only:
-        problems.append("docs/ and develops/ are local-only and must not be tracked: %s" % ", ".join(local_only[:10]))
+        problems.append("local-only files must not be tracked: %s" % ", ".join(local_only[:10]))
     shipped = [f for f in files if f.startswith("plugins/goal-teams/")]
     test_like = [f for f in shipped if re.search(r"(^|/)(tests?|fixtures)/", f[len("plugins/goal-teams/"):])
                  and "/evals/" not in f]
