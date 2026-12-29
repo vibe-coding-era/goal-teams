@@ -147,6 +147,54 @@ class PlanCommitTests(unittest.TestCase):
         self.assertEqual(s.plan["graph"]["ready_layers"], [["B"], ["A"]])
         self.assertEqual(graph_contract.structural_problems(s), [])
 
+        # A frozen release plan can still collect the dedicated readback after an
+        # ambiguous dispatch. It must neither open ordinary work nor clear the intent.
+        from tests.test_release_stages import ReleaseStageTests, staged, PYTHON
+        stages = ReleaseStageTests()
+        self.addCleanup(stages.doCleanups)
+        repo = stages.make()
+        stages.prepared(repo, staged())
+        repo.ok("auth", "grant", "--actions", "release", "--scope", "fixture")
+        op = json.loads(repo.ok("--json", "operation", "prepare", "--action", "release",
+                                "--target", "fixture only"))["id"]
+        self.assertNotEqual(repo.gt("operation", "dispatch", op, "--", PYTHON, "-c", "raise SystemExit(7)").returncode, 0)
+        state = Ctx(argparse.Namespace(root=str(repo.path))).state()
+        self.assertEqual(state.operations[op]["state"], "unknown")
+        self.assertEqual(graph_contract.ready_tasks(state), [])
+        row = graph_contract.readiness(state)["R2"]
+        self.assertEqual(row["action_reasons"].get("release_readback"), [],
+                         "missing evidence-only release readback")
+        self.assertTrue(row["action_reasons"]["done"])
+        for action in ("start", "implementation", "revalidation"):
+            self.assertTrue(row["action_reasons"][action])
+        for field, value in [("state", "dispatched"), ("action", "install"), ("goal", "another")]:
+            orig = state.operations[op][field]
+            state.operations[op][field] = value
+            with self.assertRaises(GTError):
+                graph_contract.require_ready(state, "R2", "release_readback")
+            state.operations[op][field] = orig
+        from goalteams.checks import asset_set_digest
+        from tests.test_release_stages import READBACK
+        build = next(r for r in state.receipts.values() if r.get("kind") == "build")
+        history = state.operations[op]["history"]
+        probe = dict(id="probe", type="run", task="R2", kind="release", passed=True, cmd=READBACK,
+                     release_probe=op, build=build["id"], assets_digest=asset_set_digest(build),
+                     graph_digest=state.plan["graph"]["sha256"], code_digest=state.graph_code_digest,
+                     source_digest=build["source_digest"], started=state.last_seq + 1, seq=state.last_seq + 2)
+        state.receipts["probe"] = probe
+        graph_contract.require_ready(state, "R2", "done")
+        for field, value in (("assets_digest", "wrong"), ("source_digest", "stale"), ("manual", True),
+                             ("graph_digest", "different"), ("build", "other"), ("cmd", history[0]["cmd"]),
+                             ("seq", history[0]["seq"]), ("started", history[-1]["seq"])):
+            with self.subTest(drift=field):
+                state.receipts["probe"] = dict(probe, **{field: value})
+                self.assertTrue(graph_contract.readiness(state)["R2"]["action_reasons"]["done"],
+                                "foreign release evidence must not close recovery")
+        state.receipts.pop("probe")
+        state.operations["other"] = {"state": "unknown"}
+        with self.assertRaises(GTError):
+            graph_contract.require_ready(state, "R2", "release_readback")
+
     def test_q16_checked_plan_drift_requires_reapply(self):
         repo, ctx = fixture(self)
         planning.apply_plan(ctx, {"tasks": [task("A")]})

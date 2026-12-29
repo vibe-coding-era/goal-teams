@@ -334,6 +334,45 @@ def command_action(state: Any, task_id: str, event_type: str) -> str:
     return "revalidation" if prior and event_type != "tdd.red" else "implementation"
 
 
+def release_probe(state: Any, task: Any, argv: Optional[List[str]] = None) -> Optional[str]:
+    """Only an operator can gather release evidence for one ambiguous once-only dispatch.
+    This does not settle the operation or authorize install, retry or completion."""
+    from . import control, operations
+    if task.release_stage != "release_readback" or control.in_subsession():
+        return None
+    pending = [op for op in state.operations.values() if op.get("state") in operations.UNSETTLED]
+    if len(pending) != 1:
+        return None
+    op = pending[0]
+    if (op.get("state") != "unknown" or op.get("action") != "release"
+            or op.get("goal") != state.goal["id"] or op.get("idempotency") != "once"):
+        return None
+    dispatches = [h for h in op.get("history", []) if h.get("kind") == "dispatched"]
+    if len(dispatches) != 1 or dispatches[0].get("goal_seq") != state.goal_seq:
+        return None
+    if argv is not None and (argv == dispatches[0].get("cmd") or op.get("readback") and argv != op["readback"]):
+        return None
+    return op["id"]
+
+
+def _probed(state: Any, task: Any, probe: str) -> bool:
+    from .checks import latest_build, asset_set_digest
+    receipt = state.latest(task.id, "run")
+    build = latest_build(state)
+    history = state.operations[probe]["history"]
+    return bool(receipt and build and not build.get("manual") and not build.get("late")
+                and receipt.get("release_probe") == probe and receipt.get("passed")
+                and not receipt.get("manual") and not receipt.get("late") and receipt["id"] not in state.retired
+                and receipt.get("kind") == "release" and receipt.get("cmd")
+                and release_probe(state, task, receipt["cmd"]) == probe
+                and receipt.get("build") == build["id"] and receipt.get("assets_digest") == asset_set_digest(build)
+                and receipt.get("graph_digest") == state.plan["graph"]["sha256"]
+                and receipt.get("source_digest") and receipt["source_digest"] == build.get("source_digest")
+                and receipt.get("code_digest") == getattr(state, "graph_code_digest", None)
+                and build["seq"] < history[0]["seq"] <= history[-1]["seq"]
+                < receipt.get("started", 0) < receipt["seq"])
+
+
 def readiness(state: Any) -> Dict[str, Dict[str, Any]]:
     """Action-level decisions on one annotated snapshot, shared by dispatch and views."""
     from . import control, operations, planning
@@ -349,8 +388,7 @@ def readiness(state: Any) -> Dict[str, Dict[str, Any]]:
         common.append("账本存在未知事件或中断结算异常。")
     if (state.goal or {}).get("status", "active") != "active":
         common.append("目标已结束。")
-    if any(op.get("state") in operations.UNSETTLED for op in state.operations.values()):
-        common.append("外部操作结果未确认，请先对账。")
+    pending = any(op.get("state") in operations.UNSETTLED for op in state.operations.values())
     try:
         control.require_dispatch(state)
     except GTError as exc:
@@ -388,8 +426,19 @@ def readiness(state: Any) -> Dict[str, Dict[str, Any]]:
                 if action == "revalidation" and command_action(state, key, "run") != "revalidation":
                     issues.append("尚无合法前次执行，不能以复验代替首次执行。")
             actions[action] = issues
-        allowed = [a for a, issues in actions.items() if not issues]
-        result[key] = {"allowed_actions": allowed, "action_reasons": dict(actions, done=reasons + gaps),
+        done = reasons + gaps
+        commands = tuple(actions)
+        if pending:
+            probe = release_probe(state, task)
+            if probe:
+                # Explicit evidence only. Never offer this task to automatic dispatch.
+                actions["release_readback"] = list(actions[command_action(state, key, "run")])
+            for a in commands:
+                actions[a].append("外部操作结果未确认，请先对账。")
+            if not probe or not _probed(state, task, probe):
+                done.append("外部操作结果未确认，请先对账。")
+        allowed = [a for a in commands if not actions[a]]
+        result[key] = {"allowed_actions": allowed, "action_reasons": dict(actions, done=done),
                        "reasons": list(dict.fromkeys(msg for issues in actions.values() for msg in issues)) if not allowed else [],
                        "waiting": waiting, "remaining": remaining, "revision": state.plan["revision"],
                        "satisfied": satisfied, "auto_freeze": bool(operation and allowed)}

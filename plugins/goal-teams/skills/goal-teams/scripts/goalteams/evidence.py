@@ -54,9 +54,12 @@ def _record_command(ctx: Ctx, event_type: str,
         identity["epoch"] = epoch
     admission = {}
     graph_binding = None
+    probe = graph_contract.release_probe(state, task, argv) if task and kind == "release" else None
+    if probe:
+        identity["release_probe"] = probe
     if task is not None:
         charge_kind = graph_contract.command_action(state, task.id, event_type)
-        graph_contract.require_ready(state, task.id, charge_kind)
+        graph_contract.require_ready(state, task.id, "release_readback" if probe else charge_kind)
         graph_binding = state.plan["graph"]["sha256"]
 
     def same_criterion(current):
@@ -76,14 +79,25 @@ def _record_command(ctx: Ctx, event_type: str,
         if epoch is not None:
             from .supervisor import expect_lease
             expect_lease(epoch)(current)
-        operations.require_settled(current)
+        if probe:
+            # A separately requested observation cannot replay or resolve the operation.
+            now_task = current.tasks.get(task.id)
+            build = checks.latest_build(current)
+            if (not now_task or graph_contract.release_probe(current, now_task, argv) != probe
+                    or not build or build != checks.latest_build(state) or checks.artifact_drift(ctx.project, build)):
+                raise GTError("原发布意图或构建资产已变化，请重新对账。", code=EXIT.conflict)
+        else:
+            operations.require_settled(current)
         if task is not None:
             checks.annotate(ctx.project, current)
-            graph_contract.require_ready(current, task.id, charge_kind)
+            # Concurrent runs can consume the first attempt. Admit and debit the same
+            # action from the locked snapshot, while still rejecting graph/spec drift.
+            action = graph_contract.command_action(current, task.id, event_type)
+            graph_contract.require_ready(current, task.id, "release_readback" if probe else action)
             if (current.plan["graph"]["sha256"] != graph_binding
-                    or checks.spec_digest(current.tasks[task.id]) != spec_at_start
-                    or graph_contract.command_action(current, task.id, event_type) != charge_kind):
-                raise GTError("命令准入时任务图或执行类型发生变化。", code=EXIT.conflict)
+                    or checks.spec_digest(current.tasks[task.id]) != spec_at_start):
+                raise GTError("命令准入时任务图或规格发生变化。", code=EXIT.conflict)
+            admission["action"] = action
             packet = render.packet(current, current.tasks[task.id], "gt", str(ctx.project.root))
             admission["context"] = graph_contract.context_receipt(current, task.id, packet)
         admission["state"] = current
@@ -93,7 +107,7 @@ def _record_command(ctx: Ctx, event_type: str,
                 "plan_revision": state.plan.get("revision"), "spec_digest": spec_at_start, "tree": ctx.project.tree_label(),
                 "pid": os.getpid(), **identity}
         if task is not None:
-            data["graph_charge"] = graph_budget.charge(admission["state"], task.id, charge_kind, "run:%d" % seq)
+            data["graph_charge"] = graph_budget.charge(admission["state"], task.id, admission["action"], "run:%d" % seq)
             data["graph_context"] = admission["context"]
         return data, lambda: None
     limit = getattr(ctx, "limit_timeout", lambda value: value)
