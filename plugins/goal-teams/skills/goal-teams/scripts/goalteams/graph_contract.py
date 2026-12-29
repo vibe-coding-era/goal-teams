@@ -192,6 +192,42 @@ def exit_problems(state: Any, task: Any, dependency: bool = False) -> List[str]:
     return _exit_query(state)(task, dependency)
 
 
+def release_evidence(state: Any, receipt: Dict[str, Any]) -> bool:
+    """A probe observes an intent. Only reconciliation can confirm it."""
+    if receipt.get("kind") != "release":
+        return True
+    from .operations import UNSETTLED
+    releases = [op for op in state.operations.values() if op.get("action") == "release"]
+    if any(op.get("state") in UNSETTLED for op in releases):
+        return False
+    probe = receipt.get("release_probe")
+    if probe:
+        op = state.operations.get(probe) or {}
+        if (op.get("action") != "release" or op.get("goal") != state.goal["id"]
+                or op.get("state") != "confirmed"):
+            return False
+
+    def superseded(failed: Dict[str, Any]) -> bool:
+        # A negative reconciliation survives unrelated confirmations and old observations.
+        denied = (failed.get("history") or [{}])[-1].get("seq")
+        if not denied or not failed.get("target"):
+            return False
+        for op in releases:
+            if (op.get("state") != "confirmed" or op.get("goal") != state.goal["id"]
+                    or op.get("target") != failed["target"] or op.get("seq", 0) <= denied
+                    or op.get("idempotency") != "once" or (probe and op.get("id") != probe)):
+                continue
+            history = op.get("history") or []
+            if (history and history[0].get("kind") == "dispatched"
+                    and history[0].get("goal_seq") == state.goal_seq
+                    and history[-1].get("verdict") == "confirmed"
+                    and history[-1]["seq"] < receipt.get("started", 0)):
+                return True
+        return False
+
+    return all(superseded(op) for op in releases if op.get("state") == "failed")
+
+
 def _exit_problems(state: Any, task: Any, dependency: bool, lookup: Any) -> List[str]:
     if not task.complete:
         return []
@@ -206,7 +242,7 @@ def _exit_problems(state: Any, task: Any, dependency: bool, lookup: Any) -> List
             return receipt["task_scope_digest"] == current_scope
         return bool(current_code and receipt.get("code_digest") == current_code)
     good = [r for r in receipts if not r.get("manual") and current(r)
-            and (r.get("passed") is True or r.get("outcome") == "green_ok")]
+            and release_evidence(state, r) and (r.get("passed") is True or r.get("outcome") == "green_ok")]
     checks = {"evidence": bool(good), "affected": any(r.get("kind") == "affected" for r in good),
               "tdd": any(r.get("outcome") == "green_ok" for r in good) and any(r.get("outcome") == "red_verified" for r in receipts),
               "review": bool(task.reviews and task.reviews[-1].get("verdict") == "pass"
@@ -225,6 +261,7 @@ def _exit_problems(state: Any, task: Any, dependency: bool, lookup: Any) -> List
             release_id = next((d for d in task.deps if state.tasks[d].release_stage == "release_readback"), None)
             releases = [r for r in state.receipts.values() if r.get("task") == release_id
                         and r.get("kind") == "release" and r.get("passed") and not r.get("manual")
+                        and release_evidence(state, r)
                         and r.get("assets_digest") == asset_set_digest(build or {}) and r.get("id") not in state.retired
                         and r.get("graph_digest") == graph["sha256"]]
             candidates = [r for r in candidates if releases and r.get("seq", 0) > releases[-1].get("seq", 0)]

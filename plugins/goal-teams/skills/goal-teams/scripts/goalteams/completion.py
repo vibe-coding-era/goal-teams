@@ -173,6 +173,9 @@ def _axes(snapshot: Snapshot) -> Dict[str, str]:
             out[kind] = "not_run"
         elif not runs[-1].get("passed"):
             out[kind] = "failed"
+        elif not graph_contract.release_evidence(state, runs[-1]):
+            op = state.operations.get(runs[-1].get("release_probe")) or {}
+            out[kind] = "failed" if op.get("state") == "failed" else "not_run"
         else:
             out[kind] = "passed" if runs[-1].get("source_digest") == snapshot.source_digest else "stale"
     return out
@@ -182,7 +185,8 @@ def _runs(snapshot: Snapshot, kind: str, digest_field: str = "source_digest") ->
     state = snapshot.state
     current = snapshot.source_digest if digest_field == "source_digest" else snapshot.code_digest
     return [r for r in state.receipts.values() if r.get("type") == "run" and r.get("kind") == kind
-            and r.get("passed") and r.get(digest_field) == current and r.get("id") not in state.retired]
+            and r.get("passed") and r.get(digest_field) == current and r.get("id") not in state.retired
+            and graph_contract.release_evidence(state, r)]
 
 
 def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,

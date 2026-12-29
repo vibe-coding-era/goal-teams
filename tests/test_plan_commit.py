@@ -195,6 +195,56 @@ class PlanCommitTests(unittest.TestCase):
         with self.assertRaises(GTError):
             graph_contract.require_ready(state, "R2", "release_readback")
 
+        # A successful observation is not confirmation. Exercise both reconciliation
+        # outcomes on the isolated CLI ledger, without retrying the external action.
+        stages.accepted(repo, "R2", "release", READBACK)
+        with self.subTest(recovery="manual without confirmation"):
+            repo.ok("run", "-", "--kind", "release", "--manual", "--result", "pass",
+                    "--note", "checked", "--evidence", "dist/a")
+            result = json.loads(repo.gt("--json", "check").stdout)
+            self.assertNotIn("passed", (result["axes"]["release"], result["gates"]["readback"]),
+                             "manual observation bypassed unresolved intent")
+        self.assertNotEqual(repo.gt("operation", "reconcile", op, "--", PYTHON, "-c",
+                                    "raise SystemExit(1)").returncode, 0)
+        ctx = Ctx(argparse.Namespace(root=str(repo.path)))
+        failed = ctx.state()
+        self.assertEqual(failed.operations[op]["state"], "failed")
+        self.assertNotIn("I2", graph_contract.ready_tasks(failed),
+                         "negative reconciliation allowed install")
+        self.assertTrue(graph_contract.exit_problems(failed, failed.tasks["R2"]))
+        repo.ok("operation", "reconcile", op, "--", *READBACK)
+        confirmed = ctx.state(refresh=True)
+        self.assertEqual(confirmed.operations[op]["state"], "confirmed")
+        self.assertIn("I2", graph_contract.ready_tasks(confirmed))
+
+        # A fresh once-only intent can recover the same target after a negative
+        # reconciliation. Only an observation started after its confirmation counts.
+        repo = stages.make()
+        stages.prepared(repo, staged())
+        repo.ok("auth", "grant", "--actions", "release", "--scope", "fixture")
+        prepare = ("--json", "operation", "prepare", "--action", "release", "--target", "same target")
+        old = json.loads(repo.ok(*prepare))["id"]
+        for action in ("dispatch", "reconcile"):
+            self.assertNotEqual(repo.gt("operation", action, old, "--", PYTHON, "-c",
+                                        "raise SystemExit(1)").returncode, 0)
+        new = json.loads(repo.ok(*prepare))["id"]
+        self.assertNotEqual(old, new)
+        repo.ok("operation", "dispatch", new, "--", PYTHON, "-c", "pass")
+        repo.ok("operation", "confirm", new, "--", *READBACK)
+        stages.accepted(repo, "R2", "release", READBACK)
+        current = Ctx(argparse.Namespace(root=str(repo.path))).state()
+        self.assertIn("I2", graph_contract.ready_tasks(current), "confirmed fresh intent stayed blocked")
+        self.assertEqual(current.operations[old]["state"], "failed")
+        successor = current.operations[new]
+        launch = successor["history"][0]
+        receipt = current.latest("R2", "run")
+        for obj, key, value in ((successor, "target", "different"), (successor, "state", "unknown"),
+                                (launch, "goal_seq", -1), (receipt, "started", launch["seq"])):
+            with self.subTest(conflict=key):
+                old_value, obj[key] = obj[key], value
+                self.assertNotIn("I2", graph_contract.ready_tasks(current))
+                obj[key] = old_value
+
     def test_q16_checked_plan_drift_requires_reapply(self):
         repo, ctx = fixture(self)
         planning.apply_plan(ctx, {"tasks": [task("A")]})
