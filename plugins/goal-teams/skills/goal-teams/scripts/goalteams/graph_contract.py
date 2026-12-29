@@ -6,7 +6,7 @@ bind local facts; they do not authenticate reviewers or external acceptance.
 from __future__ import annotations
 
 import copy
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import graph_budget
 from .util import GTError, EXIT, normalize_scope, matches_any
@@ -110,6 +110,8 @@ def compile_state(state: Any) -> Dict[str, Any]:
             raise GTError("任务 %s 的依赖重复、不存在或已取消。" % task_id)
         if task.parent and task.parent not in active:
             raise GTError("任务 %s 的父任务不存在或已取消。" % task_id)
+        if task.parent and active[task.parent].parent:
+            raise GTError("只支持两层：%s 的父任务 %s 已经是子任务。" % (task_id, task.parent))
         if task.owner and task.owner == task.validator:
             raise GTError("任务负责人和验证人不能相同。")
         forbidden = task.forbidden_scope or []
@@ -174,7 +176,23 @@ def structural_problems(state: Any) -> List[str]:
         return ["任务图/预算无效：%s" % exc]
 
 
+def _exit_query(state: Any):
+    """One cache per query. A local predecessor check cannot prove final-tree freshness."""
+    cache = {}
+
+    def lookup(task, dependency=False):
+        key = (task.id, dependency)
+        if key not in cache:
+            cache[key] = _exit_problems(state, task, dependency, lookup)
+        return cache[key]
+    return lookup
+
+
 def exit_problems(state: Any, task: Any, dependency: bool = False) -> List[str]:
+    return _exit_query(state)(task, dependency)
+
+
+def _exit_problems(state: Any, task: Any, dependency: bool, lookup: Any) -> List[str]:
     if not task.complete:
         return []
     graph = state.plan["graph"]
@@ -230,7 +248,7 @@ def exit_problems(state: Any, task: Any, dependency: bool = False) -> List[str]:
     if state.open_red(task.id):
         problems.append("任务 %s 仍有未闭合的 Red。" % task.id)
     for dep in graph["tasks"][task.id]["dependencies"]:
-        if not state.tasks[dep].complete or exit_problems(state, state.tasks[dep], dependency=True):
+        if not state.tasks[dep].complete or lookup(state.tasks[dep], True):
             problems.append("任务 %s 的前驱 %s 尚未满足退出条件。" % (task.id, dep))
     return problems
 
@@ -239,20 +257,55 @@ def completion_problems(state: Any) -> List[str]:
     problems = structural_problems(state)
     if problems or not state.active_tasks():
         return problems
-    return [reason for task in state.active_tasks() for reason in exit_problems(state, task)]
+    lookup = _exit_query(state)
+    return [reason for task in state.active_tasks() for reason in lookup(task)]
 
 
-def ensure_frozen(ctx: Any) -> Any:
-    state = ctx.state(refresh=True)
+def _freeze_preview(state: Any) -> Tuple[Any, Optional[str]]:
+    """Project the graph the next admission would use. Never edit the input or persist a freeze."""
+    if state.graph_errors or state.unknown_events:
+        raise GTError("任务图事件损坏：%s" % "; ".join(state.graph_errors), code=EXIT.blocked)
     compiled = compile_state(state)
-    if state.plan.get("graph") == compiled:
-        if state.graph_errors:
-            raise GTError("任务图事件损坏：%s" % "; ".join(state.graph_errors), code=EXIT.blocked)
+    previous = state.plan.get("graph")
+    if previous == compiled:
+        return state, None
+    if state.plan.get("applied_revision"):
+        # A criteria-only change may be revalidated by the full manual plan path.
+        if (previous and previous["tasks"] == compiled["tasks"]
+                and previous["goal"]["criteria"] != compiled["goal"]["criteria"]):
+            from . import planning
+            return planning.preview_current(state), "plan.applied"
+        raise GTError("任务图已漂移，请执行 gt plan apply 重新校验。", code=EXIT.blocked)
+    trial = copy.copy(state)
+    trial.plan = dict(state.plan, graph=compiled)
+    return trial, "graph.frozen"
+
+
+def ensure_frozen(ctx: Any, task_id: Optional[str] = None) -> Any:
+    state = ctx.state(refresh=True)
+    candidate, operation = _freeze_preview(state)
+    tracked = state.goal.get("mode") == "tracked"
+    if tracked:
+        from . import planning
+        action = getattr(ctx.args, "sub", None)
+        requested = getattr(ctx.args, "id" if action in ("start", "done") else "task", None)
+        targets = [task_id] if task_id else getattr(ctx.args, "tasks", None) or [requested]
+        gaps = [gap for key in targets if key in state.tasks
+                for gap in planning.task_gaps(state.tasks[key], preparation=action == "start")]
+        if gaps:
+            raise GTError("任务尚待校验：" + "；".join(gaps), code=EXIT.blocked)
+    if operation is None:
         return state
+    if operation == "plan.applied":
+        from . import planning
+        planning.apply_current(ctx, "完成标准变更后重新校验全部任务")
+        return ctx.state(refresh=True)
+    compiled = candidate.plan["graph"]
     goal_id = state.goal["id"]
     def expect(current):
         ctx.expect_same_goal(goal_id)(current)
-        if compile_state(current) != compiled:
+        if (current.graph_errors or current.unknown_events or current.binding_seqs != state.binding_seqs
+                or current.goal_seq != state.goal_seq or compile_state(current) != compiled):
             raise GTError("冻结期间任务规格变化；请重新读取。", code=EXIT.conflict)
         trial = copy.deepcopy(current)
         trial.plan["graph"] = compiled
@@ -275,33 +328,88 @@ def blocked_closure(state: Any) -> List[str]:
     return sorted(affected)
 
 
-def ready_tasks(state: Any) -> List[str]:
-    if structural_problems(state):
-        return []
+def command_action(state: Any, task_id: str, event_type: str) -> str:
+    """Only an admitted prior launch counts. A manual note cannot buy a cheaper first run."""
+    prior = state.graph_consumed.get(task_id, {}).get("attempts", 0)
+    return "revalidation" if prior and event_type != "tdd.red" else "implementation"
+
+
+def readiness(state: Any) -> Dict[str, Dict[str, Any]]:
+    """Action-level decisions on one annotated snapshot, shared by dispatch and views."""
+    from . import control, operations, planning
+    common = []
+    operation = None
+    budgets = {}
+    try:
+        state, operation = _freeze_preview(state)
+        budgets = graph_budget.status(state)["tasks"]
+    except (GTError, ValueError, TypeError, KeyError) as exc:
+        common.append(str(exc))
+    if state.unknown_events or state.recovery_errors:
+        common.append("账本存在未知事件或中断结算异常。")
+    if (state.goal or {}).get("status", "active") != "active":
+        common.append("目标已结束。")
+    if any(op.get("state") in operations.UNSETTLED for op in state.operations.values()):
+        common.append("外部操作结果未确认，请先对账。")
+    try:
+        control.require_dispatch(state)
+    except GTError as exc:
+        common.append(str(exc))
+    contracts = (state.plan.get("graph") or {}).get("tasks", {})
+    lookup = _exit_query(state)
     blocked = set(blocked_closure(state))
-    budgets = graph_budget.status(state)["tasks"]
-    ready = []
+    result = {}
     for task in state.active_tasks():
-        if task.id in blocked or (task.complete and not exit_problems(state, task)) or task.state not in ("pending", "in_progress", "done", "accepted"):
-            continue
-        deps = state.plan["graph"]["tasks"][task.id]["dependencies"]
-        remaining = budgets[task.id]["remaining"]
-        if all(state.tasks[d].complete and not exit_problems(state, state.tasks[d], dependency=True) for d in deps) and remaining["work_units"] > 0 and (remaining["attempts"] > 0 or remaining["revalidations"] > 0):
-            ready.append(task.id)
-    return sorted(ready)
+        key = task.id
+        reasons = list(common)
+        waiting = []
+        satisfied = False
+        if not common:
+            deps = contracts[key]["dependencies"]
+            waiting = [d for d in deps if not state.tasks[d].complete or lookup(state.tasks[d], True)]
+            if waiting:
+                reasons.append("任务图依赖尚未通过：%s。" % ", ".join(waiting))
+            if key in blocked or task.state not in ("pending", "in_progress", "done", "accepted"):
+                reasons.append("任务 %s 或前驱已阻塞。" % key)
+            satisfied = task.complete and not lookup(task)
+        remaining = budgets.get(key, {}).get("remaining", {})
+        tracked = (state.goal or {}).get("mode") == "tracked"
+        gaps = planning.task_gaps(task) if tracked else []
+        preparation = planning.task_gaps(task, preparation=True) if tracked else []
+        actions = {}
+        for action in ("start", "implementation", "revalidation"):
+            issues = reasons + (preparation if action == "start" else gaps)
+            if action == "start" and task.state not in ("pending", "in_progress"):
+                issues.append("任务 %s 当前是 %s，不能开始。" % (key, task.state))
+            if not common:
+                axis = "revalidations" if action == "revalidation" else "attempts"
+                if remaining["work_units"] <= 0 or remaining[axis] <= 0:
+                    issues.append("任务 %s 预算耗尽（%s）。" % (key, remaining))
+                if action == "revalidation" and command_action(state, key, "run") != "revalidation":
+                    issues.append("尚无合法前次执行，不能以复验代替首次执行。")
+            actions[action] = issues
+        allowed = [a for a, issues in actions.items() if not issues]
+        result[key] = {"allowed_actions": allowed, "action_reasons": dict(actions, done=reasons + gaps),
+                       "reasons": list(dict.fromkeys(msg for issues in actions.values() for msg in issues)) if not allowed else [],
+                       "waiting": waiting, "remaining": remaining, "revision": state.plan["revision"],
+                       "satisfied": satisfied, "auto_freeze": bool(operation and allowed)}
+    return result
 
 
-def require_ready(state: Any, task_id: str) -> None:
-    problems = structural_problems(state)
-    if problems:
-        raise GTError("；".join(problems), code=EXIT.blocked)
-    task = state.tasks.get(task_id)
-    if task is None or not task.active or task_id in blocked_closure(state):
-        raise GTError("任务不在可执行图中或被 blocker 阻塞。", code=EXIT.blocked)
-    deps = state.plan["graph"]["tasks"][task_id]["dependencies"]
-    waiting = [d for d in deps if not state.tasks[d].complete or exit_problems(state, state.tasks[d], dependency=True)]
-    if waiting:
-        raise GTError("任务图依赖尚未通过：%s；不能用 --force 越过。" % ", ".join(waiting), code=EXIT.blocked)
+def ready_tasks(state: Any, rows: Optional[Dict[str, Any]] = None) -> List[str]:
+    rows = readiness(state) if rows is None else rows
+    return sorted(k for k, row in rows.items() if row["allowed_actions"] and not row["satisfied"])
+
+
+def require_ready(state: Any, task_id: str, action: str = "start") -> None:
+    row = readiness(state).get(task_id)
+    if not row or action not in row["action_reasons"]:
+        raise GTError("任务或动作不在可执行图中。", code=EXIT.blocked)
+    reasons = row["action_reasons"][action]
+    if reasons:
+        raise GTError("；".join(reasons), code=EXIT.blocked)
+    if row["auto_freeze"]:
+        raise GTError("任务图在准入期间已变化，请重新冻结。", code=EXIT.conflict)
 
 
 def context_receipt(state: Any, task_id: str, text: str) -> Dict[str, Any]:

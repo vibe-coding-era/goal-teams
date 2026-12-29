@@ -275,3 +275,46 @@ class BenchmarkToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProtectedWrites(unittest.TestCase):
+    def setUp(self):
+        self.repo = Repo()
+        self.addCleanup(self.repo.close)
+        self.repo.ok("init")
+        self.project = Project(self.repo.path)
+
+    def test_manifest_event_schema_guard(self):
+        p = self.project
+        p._atomic_json(p.manifest_path, dict(p.manifest(), event_schema="goal-teams/event@99"))
+        with self.assertRaises(GTError, msg="unknown manifest schema must block"):
+            p.events()
+        with self.assertRaises(GTError):
+            p.append("goal", {}, "lead")
+
+    def test_old_lease_end_never_cancels_current_deadline(self):
+        p = self.project
+        p.append("goal", {"id": "G1"}, "lead")
+        p.append("loop.lease", {"epoch": 2, "deadline_at": "2000-01-01T00:00:00Z"}, "lead")
+        p.append("loop.lease.end", {"epoch": 1}, "old")
+        with self.assertRaisesRegex(GTError, "timed_out"):
+            p.append("loop.decide", {"outcome":"achieved"}, "lead")
+
+    def test_unmoved_receipt_is_not_silently_recovered(self):
+        p = self.project
+        p.append("goal", {"id":"G1"}, "lead")
+        def fault():
+            raise OSError("receipt move")
+        def prepare(seq, prev):
+            return {"log":".goal-teams/evidence/R%d.log" % seq,
+                    "log_sha256":sha256_text("proof"), "passed":True}, fault
+        with self.assertRaises(OSError):
+            p.append("run", None, "lead", prepare=prepare)
+        self.assertTrue(p.verify())
+        with self.assertRaises(GTError):
+            p.append("reflect", {}, "lead")
+        self.assertTrue(p.journal_path.exists())
+        (p.evidence_dir / "R3.log").write_bytes(b"proof")
+        p.append("reflect", {}, "lead")
+        self.assertEqual(sum(e["type"] == "run" for e in p.events()), 1)
+        self.assertFalse(p.verify())

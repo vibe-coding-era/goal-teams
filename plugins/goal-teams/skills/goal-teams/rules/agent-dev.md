@@ -5,7 +5,7 @@ title: Agent 产品开发规则
 
 # Agent 产品开发规则
 
-何时读取：构建 Agent 或 LLM 产品时，包括 Prompt、上下文与记忆、工具调用、多 Agent 协作（`gt goal ... --agent`）。
+开发 Prompt、记忆、工具或多 Agent 协作时用 `gt goal ... --agent`。
 
 ## 1. 能力声明
 
@@ -35,9 +35,9 @@ title: Agent 产品开发规则
 
 ## 4. 评测先于声明
 
-- **GT-AGENT-EVAL-FIRST**：先写评测用例（输入 → 期望输出 → 可执行断言），再声称能力；没有评测结果的能力停留在 documented 或 discovered。
-- **GT-AGENT-EVAL-RUN**：基线和有 Agent 两组分别记录：`gt run <T> --kind eval --name baseline -- <评测命令>` 与 `--kind eval --name agent`。Agent 目标（`--agent`）要两组都在当前源码上通过才能达成；eval 不计入业务验证轴。
-- **GT-AGENT-EVAL-REPEAT**：固定模型版本和参数，每个用例重复多次，报告通过率与波动；结论基于全部运行。
+- **GT-AGENT-EVAL-FIRST**：先写输入、预期与可执行断言。未经评测不得称 verified。
+- **GT-AGENT-EVAL-RUN**：门禁要求配对时，用 `gt run <T> --kind eval --name baseline -- <命令>` 和 `--kind eval --name agent` 分记两组。均须在当前源码通过。退出成功只证明计分完成，另核逐题业务结果、保护项和成本。eval 不计入业务验证轴。
+- **GT-AGENT-EVAL-REPEAT**：固定模型、参数、宿主、初态与预算，逐题重复，报告全部结果及波动。
 - **GT-AGENT-EVAL-RED**：评测覆盖提示注入、越权调用工具、泄露密钥、虚假完成、过期上下文和工具失败恢复。
 - **GT-AGENT-EVAL-HONEST**：模型自述、截图、HTTP 200 只算辅助信息；评测环境不可用时记 blocked 或 not_run。
-- **GT-AGENT-EVAL-INDEP**：评测由非实现者设计或执行，结论由 Lead 记录：`gt review <T> --by <评审成员> --verdict pass`（不通过用 `--verdict fail`）。
+- **GT-AGENT-EVAL-INDEP**：非实现者设计或执行评测。Lead 据实记录 gt review。单组冒烟、离线试算不能替代配对或批准采用。

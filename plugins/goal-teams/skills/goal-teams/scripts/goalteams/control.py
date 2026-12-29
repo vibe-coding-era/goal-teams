@@ -135,3 +135,18 @@ def cmd_control_reject(ctx: Ctx) -> int:
 def guard_subsession_write(what: str) -> None:
     """Called by the commands a sub-session must not run directly (auth grant, criteria edits, config)."""
     require_operator(what)
+
+
+def require_dispatch(state: State, stamp: str = "") -> None:
+    """Match the dispatched instance, not just a possibly reused task or goal name."""
+    if not in_subsession():
+        return
+    from .util import now_iso
+    goal, lease = state.goal or {}, state.lease or {}
+    if (goal.get("status") != "active" or lease.get("status") != "active"
+            or not goal.get("id") or not state.goal_seq or not lease.get("epoch")
+            or os.getenv("GT_LOOP_GOAL") != goal["id"]
+            or os.getenv("GT_LOOP_GOAL_SEQ") != str(state.goal_seq)
+            or os.getenv("GT_LOOP_EPOCH") != str(lease["epoch"])
+            or (stamp or now_iso()) >= (lease.get("deadline_at") or "")):
+        raise GTError("子会话缺少有效的目标或租约绑定，请由监督器重新派发。", code=EXIT.conflict)

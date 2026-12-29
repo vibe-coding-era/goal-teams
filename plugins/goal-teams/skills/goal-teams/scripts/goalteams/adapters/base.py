@@ -14,7 +14,7 @@ from .. import runner
 # Status of one capability item: how we know. "probe_passed" needs a real probe in this session;
 # "documented"/"help_observed" are weaker; "unavailable"/"unknown" are honest defaults (INV10).
 STATUSES = ("probe_passed", "help_observed", "documented", "failed", "unavailable", "unknown")
-# The six items V2.95 probes; everything else is reported as unavailable, never guessed.
+# The six items the adapter probes; everything else is reported as unavailable, never guessed.
 PROBED = ("headless_launch", "event_schema", "cancel", "process_containment", "token_usage", "monetary_cost")
 FIXED_UNAVAILABLE = ("predispatch_tool_limit", "control_store_protection", "approval_provenance",
                      "external_mediation", "cleanup_observation", "tool_observation")
@@ -68,7 +68,7 @@ class HostAdapter:
         return (proc.stdout or "") + (proc.stderr or "")
 
     def probe(self) -> Dict[str, Any]:
-        """CapabilityReport: per item status + evidence; fixed items are unavailable in V2.95."""
+        """CapabilityReport: per item status + evidence; fixed items are unavailable in cooperative mode."""
         report: Dict[str, Any] = {"host": self.name, "version": self.version(), "items": {}}
         version = report["version"]
         available = item("probe_passed", "%s version observed: %s" % (self.binary or self.name, version)) if version \
@@ -83,7 +83,7 @@ class HostAdapter:
         report["items"].setdefault("process_containment", item(
             "unavailable", "no sandbox is verified: descendants that leave the process group are not contained"))
         for name in FIXED_UNAVAILABLE:
-            report["items"][name] = item("unavailable", "not provided in V2.95 (cooperative mode)")
+            report["items"][name] = item("unavailable", "not provided in cooperative mode")
         report["mode"] = "cooperative"
         return report
 

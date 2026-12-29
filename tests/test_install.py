@@ -128,7 +128,8 @@ class InstallerTest(unittest.TestCase):
 
     def sub_env(self, **extra):
         """Environment of a subprocess: every home variable points into the throwaway directory."""
-        env = dict(os.environ, HOME=self.user_home, USERPROFILE=self.user_home,
+        # macOS system Python otherwise writes interpreter caches inside the simulated home.
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", HOME=self.user_home, USERPROFILE=self.user_home,
                    XDG_CONFIG_HOME=os.path.join(self.user_home, ".config"),
                    CODEX_HOME=self.home, CLAUDE_CONFIG_DIR=os.path.join(self.tmp, "claude-home"))
         env.pop("GOAL_TEAMS_INSTALL_FAIL_AT", None)

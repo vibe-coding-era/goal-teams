@@ -26,6 +26,12 @@ def observe(state: Any, event: Dict[str, Any], data: Dict[str, Any], seq: int) -
     state.interrupted_runs.append(dict(data, seq=seq, ts=event.get("ts"), actor=event.get("actor")))
 
 
+def _after(receipt: Dict[str, Any], settlement: int) -> bool:
+    seq = receipt.get("seq", 0)
+    start = receipt.get("started", seq)
+    return type(start) is int and settlement < start <= seq
+
+
 def open_interruptions(snapshot: Any) -> List[Dict[str, Any]]:
     """A later real success of the same command on current code closes the interruption gap."""
     state = snapshot.state
@@ -38,8 +44,11 @@ def open_interruptions(snapshot: Any) -> List[Dict[str, Any]]:
             continue
         matching = []
         for receipt in state.receipts.values():
-            if (receipt.get("seq", 0) <= interruption["seq"] or receipt.get("task") != task_id
+            if (not _after(receipt, interruption["seq"]) or receipt.get("task") != task_id
                     or list(receipt.get("cmd") or []) != list(original.get("cmd") or [])
+                    or ("cwd" in original and receipt.get("cwd") != original["cwd"])
+                    or ("goal_seq" in original and receipt.get("goal_seq") != original["goal_seq"])
+                    or ("binding_seq" in original and receipt not in state.criterion_runs(original.get("name")))
                     or ("name" in original and receipt.get("name") != original["name"])
                     or receipt.get("manual") or receipt.get("invalid") or receipt.get("late")
                     or receipt.get("id") in state.retired or receipt.get("code_digest") != snapshot.code_digest):
@@ -51,7 +60,7 @@ def open_interruptions(snapshot: Any) -> List[Dict[str, Any]]:
                 # Red runs on the failing source. Its paired Green, necessarily on changed
                 # source, is the current-code proof that this recovered test now passes.
                 red = state.receipts.get(receipt.get("red")) or {}
-                if (red.get("seq", 0) > interruption["seq"] and red.get("task") == task_id
+                if (_after(red, interruption["seq"]) and red.get("task") == task_id
                         and red.get("type") == "tdd.red" and red.get("outcome") == "red_verified"
                         and list(red.get("cmd") or []) == list(original.get("cmd") or [])
                         and not red.get("manual") and not red.get("invalid") and not red.get("late")

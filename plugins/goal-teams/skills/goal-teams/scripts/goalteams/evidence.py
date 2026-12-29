@@ -23,7 +23,8 @@ def _record_command(ctx: Ctx, event_type: str,
                     build: Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]],
                     argv: List[str], timeout: Optional[float], cwd: Optional[Path] = None,
                     task: Optional[Task] = None, exclude: List[str] = (), extra_artifacts: List[str] = (),
-                    outputs: List[str] = (), kind: Optional[str] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+                    outputs: List[str] = (), kind: Optional[str] = None,
+                    name: Optional[str] = None, criterion: Optional[Dict[str, Any]] = None) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Run ``argv`` and append a receipt whose fields come from ``build(result, facts)``.
 
     A ``run.started`` event goes into the ledger before the command runs (so an interrupted command
@@ -33,43 +34,75 @@ def _record_command(ctx: Ctx, event_type: str,
     (AC12). ``facts`` are the digests of the tree the command ran against (taken before it ran),
     leaving out the artifacts and outputs this run declares.
     """
-    from . import graph_contract, graph_budget, render
-    state = graph_contract.ensure_frozen(ctx) if task is not None else ctx.state()
-    goal_id = state.goal.get("id") if state.goal else None
-    spec_at_start = checks.spec_digest(task) if task is not None else None
+    from . import graph_contract, graph_budget, render, control, operations
+    from .completion import item_digest
+    state = graph_contract.ensure_frozen(ctx, task_id=task.id) if task is not None else ctx.state()
+    goal_id = (state.goal or {}).get("id")
+    cwd = (cwd or Path.cwd()).resolve()
+    work = ctx.project.work_tree
+    spec_at_start = checks.spec_digest(task) if task else None
+    identity = {"goal": goal_id, "goal_seq": state.goal_seq, "cwd": _cwd_rel(ctx, cwd),
+                "project_id": ((ctx.project.manifest() or {}).get("project") or {}).get("id"),
+                "name": name if name is not None else getattr(ctx.args, "name", None)}
+    if criterion:
+        identity.update(criterion)
+    epoch = getattr(ctx, "supervisor_epoch", None)
+    if control.in_subsession():
+        control.require_dispatch(state)
+        epoch = state.lease["epoch"]
+    if epoch is not None:
+        identity["epoch"] = epoch
     admission = {}
     graph_binding = None
     if task is not None:
-        graph_contract.require_ready(state, task.id)
-        packet = render.packet(state, task, "gt", str(ctx.project.root))
-        context = graph_contract.context_receipt(state, task.id, packet)
+        charge_kind = graph_contract.command_action(state, task.id, event_type)
+        graph_contract.require_ready(state, task.id, charge_kind)
         graph_binding = state.plan["graph"]["sha256"]
-        prior = any(r.get("task") == task.id for r in state.receipts.values())
-        charge_kind = "implementation" if event_type == "tdd.red" or not prior else "revalidation"
+
+    def same_criterion(current):
+        if not criterion:
+            return True
+        cid = identity["name"]
+        return (cid not in current.suspect_criteria and current.binding_seqs.get(cid) == identity["binding_seq"]
+                and any(c["id"] == cid and c.get("check") == list(argv)
+                        and item_digest(c["text"]) == identity["criterion_digest"]
+                        for c in current.goal["criteria"]))
+
     def admit(current):
         ctx.expect_same_goal(goal_id)(current)
+        if current.goal_seq != state.goal_seq or not same_criterion(current):
+            raise GTError("完成标准已变更，请重新核对。", code=EXIT.conflict)
+        if epoch is not None:
+            from .supervisor import expect_lease
+            expect_lease(epoch)(current)
+        operations.require_settled(current)
         if task is not None:
             checks.annotate(ctx.project, current)
-            graph_contract.require_ready(current, task.id)
-            if current.plan["graph"]["sha256"] != graph_binding or checks.spec_digest(current.tasks[task.id]) != spec_at_start:
-                raise GTError("命令准入时任务图发生变化。", code=EXIT.conflict)
-            graph_budget.charge(current, task.id, charge_kind, "run:pending")
+            graph_contract.require_ready(current, task.id, charge_kind)
+            if (current.plan["graph"]["sha256"] != graph_binding
+                    or checks.spec_digest(current.tasks[task.id]) != spec_at_start
+                    or graph_contract.command_action(current, task.id, event_type) != charge_kind):
+                raise GTError("命令准入时任务图或执行类型发生变化。", code=EXIT.conflict)
+            packet = render.packet(current, current.tasks[task.id], "gt", str(ctx.project.root))
+            admission["context"] = graph_contract.context_receipt(current, task.id, packet)
         admission["state"] = current
+
     def prepare_started(seq, prev):
         data = {"task": task.id if task is not None else None, "kind": kind or event_type, "cmd": list(argv), "goal": goal_id,
                 "plan_revision": state.plan.get("revision"), "spec_digest": spec_at_start, "tree": ctx.project.tree_label(),
-                "pid": os.getpid(), "name": getattr(ctx.args, "name", None)}
+                "pid": os.getpid(), **identity}
         if task is not None:
             data["graph_charge"] = graph_budget.charge(admission["state"], task.id, charge_kind, "run:%d" % seq)
-            data["graph_context"] = context
+            data["graph_context"] = admission["context"]
         return data, lambda: None
+    limit = getattr(ctx, "limit_timeout", lambda value: value)
+    timeout = limit(timeout)
     started = ctx.append("run.started", None, prepare_started, expect=admit)
     pending = runner.tmp_log(ctx.project.evidence_dir)
-    cwd = (cwd or Path.cwd()).resolve()
-    work = ctx.project.work_tree
     head = gitinfo.head(work) if gitinfo.is_repo(work) else None
     before = gitinfo.tree_ids(work)
-    result = runner.execute(argv, cwd, pending, timeout)
+    # Admission and filesystem collection can consume a significant part of the budget.
+    result = runner.execute(argv, cwd, pending, limit(timeout))
     declared = list(extra_artifacts) + list(outputs)
     changed = checks.undeclared_changes(ctx.project, state, before[0], gitinfo.tree_ids(work)[0], declared)
     facts = checks.receipt_facts(ctx.project, state, task, exclude, declared, before)
@@ -80,9 +113,16 @@ def _record_command(ctx: Ctx, event_type: str,
         """Under the lock: the goal may have moved on while the command ran. Never refuse — the
         receipt is kept either way — but mark what it can no longer vouch for."""
         now_goal = current.goal.get("id") if current.goal else None
-        if goal_id is not None and now_goal != goal_id:
-            return  # the reducer files it under the replaced goal
-        if current.goal is not None and current.goal.get("status") != "active":
+        if now_goal != goal_id or current.goal_seq != state.goal_seq:
+            late["reason"] = "goal_replaced"
+        elif started["seq"] not in current.running:
+            late["reason"] = "already_settled"
+        elif epoch is not None and ((current.lease or {}).get("epoch") != epoch
+                                    or current.lease.get("status") != "active"):
+            late["reason"] = "lease_changed"
+        elif not same_criterion(current):
+            late["reason"] = "criterion_changed"
+        elif current.goal is not None and current.goal.get("status") != "active":
             late["reason"] = "goal_closed"
         elif task is not None:
             now_task = current.tasks.get(task.id)
@@ -99,7 +139,7 @@ def _record_command(ctx: Ctx, event_type: str,
         final = ctx.project.evidence_dir / name
         if final.exists():
             _keep_orphan(ctx, final)
-        data = {"id": receipt_id, "goal": goal_id, "cwd": _cwd_rel(ctx, cwd), "tree": ctx.project.tree_label(),
+        data = {"id": receipt_id, **identity, "tree": ctx.project.tree_label(),
                 "head": head, "log": ".goal-teams/evidence/%s" % name, "started": started["seq"],
                 "plan_revision": state.plan.get("revision")}
         if task is not None:
@@ -115,9 +155,9 @@ def _record_command(ctx: Ctx, event_type: str,
         return data, lambda: os.replace(pending, final)
 
     try:
-        ctx.append(event_type, None, prepare, expect=expect)
+        ctx.append(event_type, None, prepare, expect=expect, completed_run=True)
     finally:
-        if pending.exists():
+        if pending.exists() and not ctx.project.journal_path.exists():
             pending.unlink()
     now = ctx.state(refresh=True).goal
     if goal_id is not None and (now is None or now.get("id") != goal_id):
@@ -125,7 +165,9 @@ def _record_command(ctx: Ctx, event_type: str,
               file=sys.stderr)
     elif holder.get("late"):
         why = {"goal_closed": "目标已在命令运行期间结束", "spec_changed": "任务规格（验收、验证人、依赖、范围）在命令运行期间变化",
-               "task_gone": "任务在命令运行期间被取消"}[holder["late"]]
+               "task_gone": "任务在命令运行期间被取消", "criterion_changed": "标准已变更",
+               "lease_changed": "租约已变更", "already_settled": "命令中断已结算",
+               "goal_replaced": "目标已替换"}[holder["late"]]
         print("gt: ⚠ %s：这条记录（%s）已保存，但不计入当前验收（late=%s）。需要的话在当前规格上重跑。" % (
             why, holder["id"], holder["late"]), file=sys.stderr)
     if changed:
@@ -190,7 +232,10 @@ def cmd_tdd_red(ctx: Ctx) -> int:
 
     def build(result: Dict[str, Any], facts: Dict[str, Any]) -> Dict[str, Any]:
         matched = runner.expect_matches(result["_output"], ctx.args.expect)
-        if result["timed_out"] or result["exit_code"] in INVALID_RED:
+        discovery_error = re.search(r"(?m)^(?:ModuleNotFoundError|ImportError|SyntaxError):", result["_output"])
+        missing_module = ("-m" in ctx.args.cmd and re.search(
+            r"(?im)^.*python(?:w|[0-9.]*)?(?:\.exe)?: (?:No module named|Error while finding module)", result["_output"]))
+        if result["timed_out"] or result["exit_code"] in INVALID_RED or discovery_error or missing_module:
             outcome = RED_INVALID
         elif result["exit_code"] == 0:
             outcome = "red_unexpected_pass"
@@ -213,7 +258,7 @@ def cmd_tdd_red(ctx: Ctx) -> int:
         RED_OBSERVED: "Red 成立，失败原因未核对（red_observed）：可以继续开发，收尾前 gt tdd confirm %s --expect \"<失败特征>\"" % receipt["id"],
         "red_unexpected_pass": "Red 不成立：测试直接通过了——先写出能失败的测试",
         "red_expect_mismatch": "Red 不成立：失败原因与 --expect 不符（可能是环境/语法错误）",
-        RED_INVALID: "Red 不成立：%s，这不是测试失败" % INVALID_RED.get(receipt["exit_code"], "命令超时"),
+        RED_INVALID: "Red 不成立：%s，这不是测试失败" % INVALID_RED.get(receipt["exit_code"], "测试导入或解析错误"),
     }[receipt["outcome"]]
     runner.print_tail(result, "%s · %s · exit %d · 日志 %s" % (receipt["id"], message, receipt["exit_code"], receipt["log"]))
     return EXIT.ok if ok else EXIT.unverified
@@ -397,7 +442,7 @@ def _run(ctx: Ctx, state: State, task_id: Optional[str], kind: str, name: Option
         return data
 
     return _record_command(ctx, "run", build, argv, timeout, cwd=cwd, task=task, exclude=exclude,
-                           extra_artifacts=declared, outputs=outs, kind=kind)
+                           extra_artifacts=declared, outputs=outs, kind=kind, name=name, criterion=extra)
 
 
 def _run_label(receipt: Dict[str, Any]) -> str:
@@ -453,7 +498,12 @@ def cmd_run(ctx: Ctx) -> int:
             holder.update(data)
             return data, lambda: None
 
-        ctx.append("run", None, prepare)
+        def check_manual(current):
+            if task and (task_id not in current.tasks or checks.spec_digest(current.tasks[task_id]) != checks.spec_digest(task)):
+                raise GTError("人工检查期间任务规格发生变化。", code=EXIT.conflict)
+            if checks.Live(ctx.project, current).source() != facts["source_digest"]:
+                raise GTError("人工检查期间源码发生变化。", code=EXIT.conflict)
+        ctx.append("run", None, prepare, expect=check_manual)
         out(ctx, "%s · 人工证据（%s）：%s" % (holder["id"], args.result, args.note), holder)
         return 0 if args.result == "pass" else 1
     if not args.cmd:
@@ -481,6 +531,7 @@ def repair_evidence(ctx: Ctx, state: State, result: Any, timeout: Optional[float
     have no current pass. Never reviews, builds or external writes. Shared by gt rerun and gt finish."""
     lines: List[str] = []
     live = checks.Live(ctx.project, state)
+    bindings = dict(state.binding_seqs)
     wanted = list(tasks or [])
     if not wanted:
         wanted = [t.id for t in state.active_tasks()
@@ -513,7 +564,8 @@ def repair_evidence(ctx: Ctx, state: State, result: Any, timeout: Optional[float
             state = ctx.state(refresh=True)
             from .completion import item_digest
             receipt, _ = _run(ctx, state, None, "acceptance", row["id"], list(row["check"]), timeout,
-                              ctx.project.work_tree, [], [], extra={"criterion_digest": item_digest(row.get("text") or "")})
+                              ctx.project.work_tree, [], [], extra={"criterion_digest": item_digest(row.get("text") or ""),
+                                                              "binding_seq": bindings.get(row["id"])})
             lines.append("%s %s：--check %s" % ("✔" if receipt["passed"] else "✘", row["id"], _run_label(receipt)))
     return lines
 
@@ -668,7 +720,11 @@ def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note
     data = {"task": task.id, "by": by, "verdict": verdict, "note": note, "self": bool(self_review),
             "assurance": assurance, "binds": binds}
     states = ("done", "accepted") if verdict == "pass" else ()
-    ctx.append("review", data, expect=ctx.expect_task(task.id, ctx.goal_id(), states))
+    def check_review(current):
+        ctx.expect_task(task.id, ctx.goal_id(), states)(current)
+        if checks.review_binding(ctx.project, current, current.tasks[task.id]) != binds:
+            raise GTError("评审期间任务或证据变化。", code=EXIT.conflict)
+    ctx.append("review", data, expect=check_review)
     return data
 
 

@@ -76,12 +76,12 @@ def run_tests(refs: List[str]) -> Dict[str, str]:
         suite = unittest.TestSuite([cls(method)])
         stream = io.StringIO()
         result = unittest.TextTestRunner(stream=stream, verbosity=0).run(suite)
-        if result.skipped:
-            results[ref] = "skipped"
-        elif result.wasSuccessful():
-            results[ref] = "passed"
-        else:
+        if not result.wasSuccessful():
             results[ref] = "failed"
+        elif result.skipped:
+            results[ref] = "skipped"
+        else:
+            results[ref] = "passed"
     return results
 
 
@@ -100,13 +100,13 @@ def settle(item: Dict[str, Any], results: Dict[str, str]) -> str:
     return "passed" if item.get("status") == "passed" else "partial"
 
 
-def table(data: Dict[str, Any], results: Dict[str, str] = None) -> str:
-    rows = ["| ID | 行为 | 评审 | 声明 | %s测试 |" % ("实测 | " if results is not None else ""),
-            "|---|---|---|---|%s---|" % ("---|" if results is not None else "")]
+def table(data: Dict[str, Any], actual: bool = False) -> str:
+    rows = ["| ID | 行为 | 评审 | 声明 | %s测试 |" % ("实测 | " if actual else ""),
+            "|---|---|---|---|%s---|" % ("---|" if actual else "")]
     for item in data["items"]:
         cells = [item["id"], item["behavior"], " ".join(item["reviews"]), item["status"]]
-        if results is not None:
-            cells.append(settle(item, results))
+        if actual:
+            cells.append(item["actual"])
         cells.append("<br>".join(item.get("tests") or []) or (item.get("note") or item.get("reason") or "—"))
         rows.append("| " + " | ".join(cells) + " |")
     return "\n".join(rows)
@@ -118,35 +118,40 @@ def main(argv=None) -> int:
     parser.add_argument("--table", action="store_true", help="print the matrix as Markdown")
     parser.add_argument("--json", action="store_true", help="print the settled matrix as JSON")
     args = parser.parse_args(argv)
-    data = load()
-    problems = validate(data)
+    try:
+        data = load()
+        problems = validate(data)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        problems = [str(exc)]
     if problems:
-        print("acceptance.json problems:\n- " + "\n- ".join(problems))
+        if args.json:
+            print(json.dumps({"errors": problems}, ensure_ascii=False))
+        else:
+            print("acceptance.json problems:\n- " + "\n- ".join(problems))
         return 1
-    results = None
-    if args.run:
-        refs = sorted({ref for item in data["items"] for ref in item.get("tests") or []})
-        results = run_tests(refs)
-    if args.table:
-        print(table(data, results))
-    elif args.json:
-        out = [dict(item, actual=settle(item, results or {})) for item in data["items"]]
-        print(json.dumps(out, ensure_ascii=False, indent=2))
+
+    items = data["items"]
+    refs = sorted({ref for item in items for ref in item.get("tests") or []})
+    results = run_tests(refs) if args.run else {}
+    rows = [dict(item, actual=settle(item, results)) for item in items]
+    mismatch = [row["id"] for row in rows if args.run and
+                (row["actual"] == "failed" or
+                 row["status"] in ("passed", "partial") and row["actual"] != row["status"])]
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+    elif args.table:
+        print(table({"items": rows}, args.run))
     else:
         counts: Dict[str, int] = {}
-        for item in data["items"]:
-            key = settle(item, results) if results is not None else item["status"]
+        for row in rows:
+            key = row["actual" if args.run else "status"]
             counts[key] = counts.get(key, 0) + 1
-        label = "actual" if results is not None else "claimed"
+        label = "actual" if args.run else "claimed"
         print("acceptance matrix: %d items, %s: %s" % (
-            len(data["items"]), label, ", ".join("%s=%d" % kv for kv in sorted(counts.items()))))
-        if results is not None:
-            mismatch = [item["id"] for item in data["items"]
-                        if item["status"] in ("passed", "partial") and settle(item, results) != item["status"]]
-            if mismatch:
-                print("claims not backed by a passing test: %s" % ", ".join(mismatch))
-                return 1
-    return 0
+            len(rows), label, ", ".join("%s=%d" % kv for kv in sorted(counts.items()))))
+        if mismatch:
+            print("claims not backed by a passing test: %s" % ", ".join(mismatch))
+    return int(bool(mismatch))
 
 
 if __name__ == "__main__":

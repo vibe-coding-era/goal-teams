@@ -22,6 +22,7 @@ import json
 import re
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 from typing import Optional, Callable, List, Tuple
 
@@ -44,7 +45,7 @@ FILE_BUDGETS = {
 }
 TEMPLATE_BUDGET = 2600
 AGENT_BUDGET = 4300
-ROUTE_BYTE_BUDGETS = {"direct": 8 * 1024, "tracked": 14 * 1024}
+ROUTE_BYTE_BUDGETS = {"direct": 8068, "tracked": 14 * 1024}
 ADDON_TOKEN_BUDGET = 20000
 VERSIONED_SEGMENT = re.compile(r"^(?:[vV]\d+(?:\.\d+)+|v\d{2,})(?:$|[._-])")
 ANY_VERSION = re.compile(r"\bV(\d+)\.(\d+)\b")  # product versions are written V2.7; eval fixtures use v1.0 tags
@@ -326,11 +327,77 @@ def check_manifests() -> Result:
     return not problems, problems or ["manifests valid, version %s" % version]
 
 
+def discovered_tests():
+    """Use the same collection boundary as CI, including load_tests and inherited tests."""
+    def flatten(suite):
+        for item in suite:
+            if isinstance(item, unittest.TestSuite):
+                yield from flatten(item)
+            else:
+                yield item.id().removeprefix("tests.")
+
+    loader = unittest.TestLoader()
+    suite = loader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT))
+    if loader.errors:
+        raise ValueError("test discovery failed: " + str(loader.errors))
+    return set(flatten(suite))
+
+
+def require_ci(sha, run, jobs):
+    """Require one successful main push, including each platform shard, before building."""
+    if (not re.fullmatch("[a-f0-9]{40}", sha) or not run.get("id") or run.get("head_sha") != sha
+            or run.get("path") != ".github/workflows/ci.yml" or run.get("event") != "push"
+            or run.get("head_branch") != "main" or run.get("status") != "completed"
+            or run.get("conclusion") != "success"):
+        raise ValueError("missing successful main CI for " + sha)
+    required = {"test (ubuntu-24.04, Python 3.9)", "test (ubuntu-latest, Python 3.13)",
+                "check-macos", "plugin-validate", "release-asset-gate", "acceptance"}
+    for os_name, count in (("macos", 4), ("windows", 8)):
+        required.update("test (%s-latest, Python 3.13, shard %d/%d)" % (os_name, i, count)
+                        for i in range(1, count + 1))
+    if len(jobs) != len(required) or {j.get("name") for j in jobs} != required:
+        raise ValueError("incomplete, unexpected or duplicated CI jobs")
+    for job in jobs:
+        if (job.get("run_id") != run["id"] or job.get("head_sha") != sha
+                or job.get("status") != "completed" or job.get("conclusion") != "success"):
+            raise ValueError("unverified job " + job["name"])
+
+
+def release_action(exists, previously_built, original):
+    """Recovery must use the original artifact, never a freshly reproduced one."""
+    if type(exists) is not bool or type(previously_built) is not bool:
+        raise ValueError("unknown release state")
+    if original:
+        return "readback" if exists else "resume"
+    if exists or previously_built:
+        raise ValueError("supply the original build run and manifest digest for recovery")
+    return "build"
+
+
 def check_acceptance() -> Result:
     """tests/acceptance.json: 36 fixed risks, known statuses, every named test exists (tools/acceptance.py)."""
     import acceptance
     data = acceptance.load()
     problems = acceptance.validate(data)
+    found = discovered_tests()
+    bound = set()
+    partial = {"AC18", "AC19", "AC27", "AC31", "AC32", "AC34", "AC35", "AC36"}
+    for item in data["items"]:
+        key = item["id"]
+        expected = "not_required" if key == "AC15" else "partial" if key in partial else "passed"
+        if item["status"] != expected:
+            problems.append("%s: coverage change requires independent review (%s)" % (key, expected))
+        refs = item.get("tests") or []
+        if len(set(refs)) != len(refs) or (key == "AC15" and refs):
+            problems.append("%s: repeated or retired test" % key)
+        bound.update(refs)
+    for ref in sorted(bound - found):
+        problems.append("not a discovered test: " + ref)
+    for name in data.get("closed_suites", []):
+        required = {ref for ref in found if ref.startswith(name + ".")}
+        if not required:
+            problems.append("no tests discovered for " + name)
+        problems.extend("missing AC reference: " + ref for ref in sorted(required - bound))
     counts = {}
     for item in data["items"]:
         counts[item["status"]] = counts.get(item["status"], 0) + 1

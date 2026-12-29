@@ -36,10 +36,17 @@ ESCALATION_SIGNALS = [
 ]
 
 
+def discussion() -> Dict[str, Any]:
+    return {"mode": "discussion", "size": "discussion", "rules": ["SKILL.md"], "team": [],
+            "gates": {}, "needs_state": False}
+
+
 def describe(mode: str, risk: str = "normal", domains: List[str] = (), impact: str = "behavior_change",
              phase: str = "development", user_requirements: List[str] = (),
              profile: Dict[str, Any] = None) -> Dict[str, Any]:
     """Routing facts for a goal: gates (with reasons), rule files, team."""
+    if impact == "migration":
+        risk = "high"
     spec = {"mode": mode, "risk": risk, "domains": list(domains) or ["code"], "impact": impact, "phase": phase,
             "user_requirements": list(user_requirements), "profile": profile}
     facts = policy.describe(spec)

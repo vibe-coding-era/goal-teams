@@ -3,6 +3,7 @@
 ## Result
 
 Goal: 购物车折扣计算修复 (achieved)
+Engineering checks passed. 2/2 business criteria passed.
 Discount is now percentage based and range checked; all tasks accepted. Not done: release.
 goal achieved (gt check passed)
 LOOP improvement suggestions:
@@ -16,6 +17,9 @@ Tasks：2/2（子任务 2/2） · round 2/2 · evidence_mode=tracked
 - ✔ 改动都在锁定范围内（3 个文件）
 - ✔ C1：--check 通过（R26）
 - ✔ C2：人工验收通过（assurance=self_reported）
+- C1 total() 按百分比折扣计算，并拒绝 0–100 之外的折扣 · passed
+- C2 README 写明折扣参数 · passed
+- engineering=passed · runtime=not_run · business=not_run · release=not_run · install=not_run
 - Receipts：Red→Green 2 · checks passed 1/1 · ledger 一致
 - Gates：integrity=passed · task_graph=passed · interrupted_runs=passed · plan=passed · tdd=passed · affected=passed · review=passed · scope=passed · audit=not_required · e2e=not_required · visual=not_required · agent_eval=not_required · security=not_required · criteria=passed · acceptance=passed · operations=not_required · regression=not_required · build=not_required · readback=not_required
 - Assurance：correlated_reviewer

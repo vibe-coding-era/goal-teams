@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import (DISPLAY_VERSION, VERSION, checks, control, doctor, gitinfo, hook, operations, planning, policy, render,
+from . import (DISPLAY_VERSION, VERSION, checks, control, doctor, gitinfo, graph_contract, hook, operations, planning, policy, render,
                routes, run_recovery, supervisor)
 from .context import SKILL_DIR, Ctx, _atomic_write, _check_member, _scopes, _set_state, gt_command, out
 from .evidence import (cmd_diff, cmd_rerun, cmd_retire, cmd_review, cmd_run, cmd_scope_allow, cmd_tdd_confirm,
@@ -67,7 +67,7 @@ title: LOOP 反思
 """
 
 
-# --------------------------------------------------------------------------- init / goal / route
+# init / goal / route
 def cmd_init(ctx: Ctx) -> int:
     project = ctx.project
     created = init_state(project, ctx.args.project, ctx.args.locale)
@@ -95,6 +95,9 @@ def _routing_from_args(args: argparse.Namespace, current: Optional[Dict[str, Any
     legacy = policy.from_legacy(args.size, ui=bool(getattr(args, "ui", False)), release=bool(getattr(args, "release", False)),
                                 agent=bool(getattr(args, "agent", False)),
                                 risk=getattr(args, "risk", None) or "normal") if getattr(args, "size", None) else {}
+    if legacy and (args.size == "discussion" or (args.mode and args.mode != legacy["mode"])
+                   or (args.size == "large" and args.risk == "normal")):
+        raise GTError("旧规模与执行模式或风险冲突；请使用 --mode 和 --risk。")
     mode = getattr(args, "mode", None) or legacy.get("mode") or current.get("mode") or "direct"
     risk = getattr(args, "risk", None) or legacy.get("risk") or current.get("risk") or "normal"
     domains = list(current.get("domains") or [])
@@ -106,6 +109,10 @@ def _routing_from_args(args: argparse.Namespace, current: Optional[Dict[str, Any
     if getattr(args, "agent", False) and "agent" not in domains:
         domains.append("agent")
     impact = getattr(args, "impact", None) or current.get("impact") or "behavior_change"
+    if impact == "migration":
+        if args.risk == "normal":
+            raise GTError("迁移需要 --risk high。")
+        risk = "high"
     phase = "release" if getattr(args, "release", False) else (getattr(args, "phase", None) or current.get("phase") or "development")
     requirements = list(current.get("user_requirements") or [])
     for item in getattr(args, "require", None) or []:
@@ -115,20 +122,42 @@ def _routing_from_args(args: argparse.Namespace, current: Optional[Dict[str, Any
             "user_requirements": requirements}
 
 
-def _criteria_from_args(args: argparse.Namespace) -> List[Dict[str, Any]]:
-    texts = list(args.done or [])
-    checks_ = [shlex.split(c) for c in (args.check or [])]
-    if checks_ and not texts:
-        raise GTError("--check 需要对应的 --done 完成标准。")
-    if len(checks_) > len(texts):
-        raise GTError("--check 比 --done 多：第 n 个 --check 对应第 n 个 --done；没有命令的完成标准用 gt goal accept 人工验收。")
-    for argv in checks_:
-        if not argv:
-            raise GTError("--check 不能为空。")
+def _criteria_from_args(args: argparse.Namespace, state: Any) -> List[Dict[str, Any]]:
+    """Pair within the current operation only. Missing trailing commands mean manual items."""
+    if args.edit_done and len(args.edit_done) != 1:
+        raise GTError("一次只可编辑一项完成标准。")
+    if sum(bool(v) for v in (args.done, args.add_done, args.edit_done, args.show)) > 1:
+        raise GTError("新建、追加、编辑和展示不能混用。")
+    if (args.add_done or args.edit_done or args.show) and (args.title is not None or args.replace):
+        raise GTError("更新或展示时不能同时新建或替换目标。")
+    texts = args.done or args.add_done or ([args.edit_done[0][1]] if args.edit_done else [])
+    try:
+        commands = [shlex.split(raw) for raw in args.check or []]
+    except ValueError as exc:
+        raise GTError("--check 无法解析：%s" % exc)
+    if len(commands) > len(texts):
+        raise GTError("每个 --check 必须对应本次的一项完成标准。")
+    if any(not cmd or not cmd[0].strip() for cmd in commands) or any(not t.strip() for t in texts):
+        raise GTError("完成标准和 --check 不能为空。")
+    if args.manual and (commands or not args.edit_done or not args.downgrade or not (args.reason or "").strip()):
+        raise GTError("人工纠错仅允许 --edit-done 配合 --manual --downgrade --reason，不可同时提供 --check。")
     items = []
-    for index, text in enumerate(texts, start=1):
-        check = checks_[index - 1] if index <= len(checks_) else None
-        items.append({"id": "C%d" % index, "text": text, "check": check})
+    for i, text in enumerate(texts):
+        item = {"text": text, "check": commands[i] if i < len(commands) else None}
+        if args.done:
+            item["id"] = "C%d" % (i + 1)
+        if args.edit_done:
+            cid = item["id"] = args.edit_done[0][0]
+            old = next((c for c in (state.goal or {}).get("criteria", []) if c["id"] == cid), None)
+            if not old:
+                raise GTError("没有完成标准 %s。" % cid)
+            if args.manual:
+                control.require_operator("人工纠错")
+                if cid not in state.suspect_criteria or not old.get("check"):
+                    raise GTError("只可纠正有原始人工要求的旧版可疑绑定。")
+            elif old.get("check") and not commands:
+                raise GTError("自动项编辑须显式重申 --check。", hint="先用 gt goal --show 核对原命令。")
+        items.append(item)
     return items
 
 
@@ -136,6 +165,11 @@ def cmd_goal(ctx: Ctx) -> int:
     args = ctx.args
     ctx.project.require()
     state = ctx.state()
+    criteria = _criteria_from_args(args, state)
+    routing = any((args.mode, args.size, args.domain, args.impact, args.release, args.risk,
+                   args.require, args.agent, args.ui))
+    if (args.show or args.manual) and routing:
+        raise GTError("查看或人工纠错不能同时修改路由。")
     if args.show:
         if state.goal is None:
             raise GTError("还没有目标。", hint='gt goal "<目标>" --done "<完成标准>" [--mode tracked]')
@@ -150,23 +184,25 @@ def cmd_goal(ctx: Ctx) -> int:
         lines.append("门禁：%s" % (", ".join(required) or "无"))
         base = goal.get("baseline") or {}
         lines.append("基线：%s" % (base.get("head") or "无 git"))
-        out(ctx, "\n".join(lines), goal)
+        for cid, issue in state.suspect_criteria.items():
+            lines.append("%s 待核对：%s" % (cid, issue))
+        out(ctx, "\n".join(lines), dict(goal, suspect_criteria=state.suspect_criteria))
         return EXIT.ok
-    updating = args.add_done or args.edit_done or (not args.title and (args.mode or args.size or args.domain or args.impact
-                                                                       or args.release or args.risk or args.require))
+    updating = args.add_done or args.edit_done or (not args.title and routing)
+    if updating and (args.done or args.rounds or args.replace):
+        raise GTError("更新时不能同时新建标准、设置轮次或替换目标。")
     if updating:
         control.guard_subsession_write("gt goal 的完成标准、风险与模式修改")
         if state.goal is None or state.goal.get("status") != "active":
             raise GTError("没有进行中的目标可以更新。")
-        data: Dict[str, Any] = {}
+        data: Dict[str, Any] = {"bound_delivery": True}
         if args.add_done:
-            data["add_done"] = [{"text": t, "check": shlex.split(args.check[0]) if args.check else None} for t in args.add_done]
+            data["add_done"] = criteria
         if args.edit_done:
-            cid, text = args.edit_done
-            if cid not in {c["id"] for c in state.goal.get("criteria", [])}:
-                raise GTError("没有完成标准 %s。" % cid, hint="已有：%s" % ", ".join(c["id"] for c in state.goal.get("criteria", [])))
-            data["edit_done"] = {"id": cid, "text": text}
-        if args.mode or args.size or args.domain or args.impact or args.release or args.risk or args.require:
+            data["edit_done"] = criteria[0]
+        if args.manual:
+            data.update(manual=True, downgrade=True, reason=args.reason.strip())
+        if routing:
             facts = _routing_from_args(args, state.goal)
             if facts["mode"] == "direct" and state.goal.get("mode") == "tracked" and not args.downgrade:
                 raise GTError("tracked 不会自动降回 direct。", hint="如果用户明确要求，加 --downgrade --reason \"...\"。")
@@ -181,10 +217,13 @@ def cmd_goal(ctx: Ctx) -> int:
                          "route": {"rules": described["rules"], "team": described["team"]}})
             if args.downgrade:
                 data["downgrade_reason"] = args.reason
-        ctx.append("goal.update", data, expect=ctx.expect_same_goal(ctx.goal_id()))
+        def still_current(current):
+            if current.binding_seqs != state.binding_seqs or current.goal != state.goal:
+                raise GTError("标准或目标已被其他会话修改，请先核对 gt goal --show。", code=EXIT.conflict)
+        ctx.append("goal.update", data, expect=still_current)
         out(ctx, "目标已更新。", data)
         return EXIT.ok
-    if not args.title:
+    if not (args.title or "").strip():
         raise GTError("缺少目标标题。", hint='gt goal "<目标>" --done "<完成标准>" [--mode tracked]')
     if state.goal is not None and state.goal.get("status") == "active" and not args.replace:
         raise GTError("已有进行中的目标：%s" % state.goal["title"],
@@ -196,9 +235,7 @@ def cmd_goal(ctx: Ctx) -> int:
     baseline: Dict[str, Any] = {"head": None, "branch": None}
     if gitinfo.is_repo(work):
         baseline = {"head": gitinfo.head(work), "branch": gitinfo.branch(work), "dirty": gitinfo.status_counts(work)}
-    goal_id = "G%d" % (len(state.goal_history) + (1 if state.goal else 0) + 1)
-    criteria = _criteria_from_args(args)
-    data = {"id": goal_id, "title": args.title, "criteria": criteria, "mode": facts["mode"], "risk": facts["risk"],
+    data = {"title": args.title, "criteria": criteria, "mode": facts["mode"], "risk": facts["risk"],
             "domains": described["domains"], "impact": facts["impact"], "phase": facts["phase"],
             "user_requirements": facts["user_requirements"], "size": described["size"],
             "rounds": args.rounds or DEFAULT_ROUNDS.get(facts["mode"], 3), "flags": described["flags"],
@@ -215,7 +252,7 @@ def cmd_goal(ctx: Ctx) -> int:
         notes.append("⚠ 开始时工作区已有未提交改动，它们会出现在 gt diff 中。")
     required = [n for n, g in described["gates"].items() if g["required"]]
     text = "目标 %s 已建立（%s · %s · %s）。\n需要读取：%s\n门禁：%s\n%s" % (
-        goal_id, facts["mode"], facts["risk"], ", ".join(described["domains"]),
+        data["id"], facts["mode"], facts["risk"], ", ".join(described["domains"]),
         ", ".join(["SKILL.md"] + described["rules"]), ", ".join(required) or "无", "\n".join(notes))
     out(ctx, text.rstrip(), data)
     return EXIT.ok
@@ -239,7 +276,7 @@ def cmd_goal_accept(ctx: Ctx) -> int:
             "assurance": "self_reported",
             "binds": {"item_digest": item_digest(criteria[args.item].get("text") or ""), "source_digest": live.source(),
                       "tree": ctx.project.tree_label()}}
-    ctx.append("goal.accept", data, expect=ctx.expect_same_goal(ctx.goal_id()))
+    checks.record_acceptance(ctx, data)
     result = checks.judge(ctx.project, ctx.state(refresh=True))
     text = "%s 验收：%s（由会话记录，assurance=self_reported，未经用户系统确认）\n完成判定：%s" % (
         args.item, args.result, result.status)
@@ -249,19 +286,19 @@ def cmd_goal_accept(ctx: Ctx) -> int:
 
 def cmd_route(ctx: Ctx) -> int:
     args = ctx.args
+    if args.size == "discussion":
+        if args.mode or args.release:
+            raise GTError("讨论不指定执行模式或发布阶段。")
+        out(ctx, "讨论只需 SKILL.md，无需建账。", routes.discussion())
+        return EXIT.ok
+    goal = None
     if not (args.mode or args.size):
-        if ctx.project.exists() and ctx.state().goal:
-            goal = ctx.state().goal
-            facts = routes.describe(goal.get("mode") or "tracked", goal.get("risk") or "normal", goal.get("domains") or [],
-                                    goal.get("impact") or "behavior_change", goal.get("phase") or "development",
-                                    goal.get("user_requirements") or [], ctx.config)
-        else:
-            raise GTError("缺少 --mode。", hint="gt route --mode direct|tracked [--risk high] [--domain ui|agent|desktop] "
-                                               "[--impact docs_only|presentation_only] [--release]")
-    else:
-        spec = _routing_from_args(args)
-        facts = routes.describe(spec["mode"], spec["risk"], spec["domains"], spec["impact"], spec["phase"],
-                                spec["user_requirements"], ctx.config if ctx.project.exists() else None)
+        goal = ctx.state().goal if ctx.project.exists() else None
+        if not goal:
+            raise GTError("缺少 --mode。", hint="gt route --mode direct|tracked [--risk high] [--domain ui|agent|desktop]")
+    spec = _routing_from_args(args, goal)
+    facts = routes.describe(spec["mode"], spec["risk"], spec["domains"], spec["impact"], spec["phase"],
+                            spec["user_requirements"], ctx.config if ctx.project.exists() else None)
     rules = ["SKILL.md"] + list(facts.get("rules", []))
     total = 0
     lines = ["路由：%s · 风险 %s · 领域 %s · 影响 %s · 阶段 %s" % (
@@ -279,13 +316,15 @@ def cmd_route(ctx: Ctx) -> int:
         lines.append("  %s %s：%s%s" % (mark, name, gate["reason"], "（≥ %s）" % gate["min_assurance"] if gate.get("min_assurance") and gate["required"] and name in ("review", "audit") else ""))
     team = facts.get("team", [])
     lines.append("建议成员：%s" % ("、".join(team) if team else "Goal Lead 独立完成"))
-    lines.append("状态：%s" % ("gt goal 建立（tracked）" if facts.get("mode") == "tracked" else "第一条取证命令自动建立最小状态（direct）"))
+    lines.append("状态：%s" % ("新项目先 gt init，再 gt goal --mode tracked" if facts.get("mode") == "tracked" else "第一条取证命令自动建立最小状态（direct）"))
+    if facts.get("mode") == "direct":
+        lines.append("纯配置或文档先 gt init，再 gt goal 指明 --impact config_change 或 docs_only。")
     lines.append("升级信号：%s" % "；".join(routes.ESCALATION_SIGNALS))
     out(ctx, "\n".join(lines), dict(facts, rules=rules, bytes=total))
     return EXIT.ok
 
 
-# --------------------------------------------------------------------------- auth
+# auth
 def cmd_auth_grant(ctx: Ctx) -> int:
     control.guard_subsession_write("gt auth grant")
     ctx.active_goal_required()
@@ -345,7 +384,7 @@ def cmd_auth_check(ctx: Ctx) -> int:
     return EXIT.ok
 
 
-# --------------------------------------------------------------------------- tasks
+# tasks
 def _graph_task_args(args) -> Dict[str, Any]:
     fields = {}
     if getattr(args, "release_stage", None) is not None:
@@ -416,9 +455,11 @@ def cmd_task_start(ctx: Ctx) -> int:
     if task.state not in ("pending", "in_progress"):
         raise GTError("%s 当前是 %s，不能开始。" % (task.id, task.state),
                       hint="阻塞用 gt task unblock；被驳回的任务已自动回到进行中。")
-    waiting = [d for d in task.deps if d in state.tasks and state.tasks[d].active and not state.tasks[d].complete]
+    state = graph_contract.ensure_frozen(ctx, task_id=task.id)
+    admission = graph_contract.readiness(state).get(task.id, {})
+    waiting = admission.get("waiting", [])
     if waiting and not ctx.args.force:
-        raise GTError("依赖尚未完成：%s" % ", ".join(waiting), hint="确有必要时加 --force --reason \"...\"")
+        raise GTError("依赖尚未完成：%s" % ", ".join(waiting))
     _set_state(ctx, task, "in_progress", member=ctx.actor if ctx.actor != "lead" else task.owner,
                forced=bool(waiting) or None, note=ctx.args.reason)
     out(ctx, "%s → 进行中%s" % (task.id, "（强制，依赖未完成：%s）" % ", ".join(waiting) if waiting else ""))
@@ -503,28 +544,30 @@ def cmd_task_cancel(ctx: Ctx) -> int:
 def cmd_task_list(ctx: Ctx) -> int:
     state = ctx.goal_required()
     t = render.tr(ctx.lang)
+    readiness = graph_contract.readiness(state)
     rows = ["| ID | 任务 | 负责 | 验证 | 依赖 | 状态 |", "|---|---|---|---|---|---|"]
     for task in state.tasks.values():
         rows.append("| %s |" % " | ".join(md_cell(x) for x in [
             ("  ↳ " if task.parent else "") + task.id, shorten(task.title, 40), task.owner or "",
-            task.validator or "", ",".join(task.deps), render.state_label(state, task, t)]))
-    payload = [dict(vars(task)) for task in state.tasks.values()]
+            task.validator or "", ",".join(task.deps), render.state_label(state, task, t, readiness)]))
+    payload = [dict(vars(task), **readiness.get(task.id, {})) for task in state.tasks.values()]
     out(ctx, "\n".join(rows) if state.tasks else "没有任务。", payload)
     return EXIT.ok
 
 
 def cmd_task_packet(ctx: Ctx) -> int:
     from . import graph_contract
-    state = graph_contract.ensure_frozen(ctx)
+    state = ctx.goal_required()
     task = ctx.task(ctx.args.id)
     member = _check_member(ctx.args.for_) or task.owner
     text = render.packet(state, task, gt_command(), str(ctx.project.root), member=member)
-    receipt = graph_contract.context_receipt(state, task.id, text)
-    out(ctx, text.rstrip(), {"task": task.id, "member": member, "packet": text, "context_receipt": receipt})
+    row = graph_contract.readiness(state).get(task.id, {})
+    receipt = None if graph_contract.structural_problems(state) else graph_contract.context_receipt(state, task.id, text)
+    out(ctx, text.rstrip(), {"task": task.id, "member": member, "packet": text, "context_receipt": receipt, **row})
     return EXIT.ok
 
 
-# --------------------------------------------------------------------------- plan
+# plan
 def cmd_graph_status(ctx: Ctx) -> int:
     from . import graph_contract, graph_budget
     state = ctx.goal_required()
@@ -533,11 +576,14 @@ def cmd_graph_status(ctx: Ctx) -> int:
         budget = graph_budget.status(state)
     except GTError as exc:
         budget = {"tasks": {}, "errors": [str(exc)]}
-    result = {"graph": state.plan.get("graph"), "budget": budget, "problems": problems,
-              "ready_tasks": graph_contract.ready_tasks(state), "blocked_closure": graph_contract.blocked_closure(state)}
+    readiness = graph_contract.readiness(state)
+    result = {"readiness": readiness, "graph": state.plan.get("graph"), "budget": budget, "problems": problems,
+              "ready_tasks": graph_contract.ready_tasks(state, readiness), "blocked_closure": graph_contract.blocked_closure(state)}
     lines = ["任务图 r%d：%s" % (state.plan["revision"], "；".join(problems) if problems else "当前冻结绑定通过")]
     for key, row in budget["tasks"].items():
         lines.append("%s 剩余：%s（context_tokens每包上限 %s）" % (key, row["remaining"], row["allocated"]["context_tokens"]))
+    for key, row in readiness.items():
+        lines.append("%s %s" % (key, render.action_text(row)))
     lines.append("可继续任务：%s；阻塞闭包：%s" % (result["ready_tasks"], result["blocked_closure"]))
     out(ctx, "\n".join(lines), result)
     return EXIT.unverified if problems else EXIT.ok
@@ -607,7 +653,7 @@ def cmd_plan_show(ctx: Ctx) -> int:
     return EXIT.ok
 
 
-# --------------------------------------------------------------------------- loop / finish / report
+# loop / finish / report
 def cmd_status(ctx: Ctx) -> int:
     state = ctx.goal_required()
     text = render.dashboard(state, ctx.config, ctx.lang, ctx.web(), oos=ctx.oos())
@@ -665,20 +711,21 @@ def cmd_context_add(ctx: Ctx) -> int:
 def cmd_memory_add(ctx: Ctx) -> int:
     ctx.project.require()
     path = ctx.project.state / "memory.md"
-    text = path.read_text(encoding="utf-8") if path.is_file() else MEMORY_SEED
-    heading = "## " + ctx.args.section
-    entry = "- %s %s" % (today(), ctx.args.text.strip())
-    if heading in text:
-        start = text.index(heading) + len(heading)
-        nxt = text.find("\n## ", start)
-        if nxt == -1:
-            text = text.rstrip("\n") + "\n" + entry + "\n"
+    def prepare(seq, prev):
+        text = path.read_text(encoding="utf-8") if path.is_file() else MEMORY_SEED
+        heading = "## " + ctx.args.section
+        entry = "- %s %s" % (today(), ctx.args.text.strip())
+        if heading in text:
+            start = text.index(heading) + len(heading)
+            nxt = text.find("\n## ", start)
+            if nxt == -1:
+                text = text.rstrip("\n") + "\n" + entry + "\n"
+            else:
+                text = text[:nxt].rstrip("\n") + "\n" + entry + "\n" + text[nxt:]
         else:
-            text = text[:nxt].rstrip("\n") + "\n" + entry + "\n" + text[nxt:]
-    else:
-        text = text.rstrip("\n") + "\n\n" + heading + "\n" + entry + "\n"
-    _atomic_write(path, text)
-    ctx.append("memory", {"section": ctx.args.section, "text": ctx.args.text})
+            text = text.rstrip("\n") + "\n\n" + heading + "\n" + entry + "\n"
+        return {"section": ctx.args.section, "text": ctx.args.text}, lambda: _atomic_write(path, text)
+    ctx.append("memory", None, prepare)
     out(ctx, "已写入 memory.md（%s）。" % ctx.args.section)
     return EXIT.ok
 
@@ -763,7 +810,7 @@ def cmd_hook_stop(ctx: Ctx) -> int:
     return hook.stop()
 
 
-# --------------------------------------------------------------------------- parser
+# parser
 def build_parser() -> argparse.ArgumentParser:
     # SUPPRESS keeps a global flag given before the sub-command from being reset by the sub-parser.
     common = argparse.ArgumentParser(add_help=False)
@@ -805,7 +852,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rounds", type=int)
     p.add_argument("--show", action="store_true")
     p.add_argument("--add-done", action="append")
-    p.add_argument("--edit-done", nargs=2, metavar=("ID", "TEXT"), help="修改完成标准文本（旧验收会过期）")
+    p.add_argument("--manual", action="store_true")
+    p.add_argument("--edit-done", action="append", nargs=2, metavar=("ID", "TEXT"), help="修改完成标准文本（旧验收会过期）")
     p.add_argument("--replace", action="store_true")
     p.add_argument("--downgrade", action="store_true")
     p.add_argument("--reason", help="降级原因（用户的要求）")
@@ -1061,7 +1109,14 @@ SUBSESSION_NAMES = {"tdd red/green", "run", "rerun", "diff", "status", "task lis
 
 def _rewrite_argv(argv: List[str]) -> List[str]:
     """``gt goal accept ...`` is a sub-command in spirit; argparse sees the title positional first."""
+    skip = False
     for index, token in enumerate(argv):
+        if skip:
+            skip = False
+            continue
+        if token in ("--root", "--as", "--lang"):
+            skip = True
+            continue
         if token.startswith("-"):
             continue
         if token == "goal" and index + 1 < len(argv) and argv[index + 1] == "accept":

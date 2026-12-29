@@ -1,0 +1,86 @@
+[
+  {
+    "id": "add_item",
+    "group": "budget",
+    "before_units": 1,
+    "limit": 3,
+    "conflict": true
+  },
+  {
+    "id": "edit_item",
+    "group": "budget",
+    "before_units": 1,
+    "limit": 3,
+    "conflict": true
+  },
+  {
+    "id": "over_limit",
+    "group": "budget",
+    "before_units": 1,
+    "limit": 1,
+    "conflict": true
+  },
+  {
+    "id": "none",
+    "group": "budget",
+    "before_units": 1,
+    "limit": 3,
+    "conflict": false
+  },
+  {
+    "id": "annotation",
+    "group": "budget",
+    "before_units": 1,
+    "limit": 3,
+    "conflict": false
+  },
+  {
+    "id": "within_limit",
+    "group": "budget",
+    "before_units": 1,
+    "limit": 3,
+    "conflict": false
+  },
+  {
+    "id": "title",
+    "group": "fields",
+    "before_units": 0,
+    "limit": 3,
+    "conflict": true
+  },
+  {
+    "id": "priority",
+    "group": "fields",
+    "before_units": 0,
+    "limit": 3,
+    "conflict": true
+  },
+  {
+    "id": "accept",
+    "group": "fields",
+    "before_units": 0,
+    "limit": 3,
+    "conflict": true
+  },
+  {
+    "id": "goal_stopped",
+    "group": "fields",
+    "before_units": 0,
+    "limit": 3,
+    "conflict": true
+  },
+  {
+    "id": "edit_other",
+    "group": "fields",
+    "before_units": 0,
+    "limit": 3,
+    "conflict": false
+  },
+  {
+    "id": "edited_early",
+    "group": "fields",
+    "before_units": 0,
+    "limit": 3,
+    "conflict": false
+  }
+]

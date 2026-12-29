@@ -192,10 +192,10 @@ def version_transforms(raw: str, display: str) -> Dict[Path, object]:
         SKILL / "SKILL.md": lambda s: identity.sub(say, s),
         SKILL / "scripts" / "goalteams" / "__init__.py": package,
         PLUGIN / ".claude-plugin" / "plugin.json": plugin_json,
-        ROOT / "README.md": readme("当前版本：**%s** · [GitHub 发行页](%s/releases/tag/v%s) · [更新记录](CHANGELOG.md)"
-                                   % (display, REPO_URL, raw)),
-        ROOT / "README.en.md": readme("Current version: **%s** · [GitHub Release](%s/releases/tag/v%s) · "
-                                      "[Changelog](CHANGELOG.md)" % (display, REPO_URL, raw)),
+        ROOT / "README.md": readme("源码 **%s** (`%s`) · [已发布版本](%s/releases) · [更新记录](CHANGELOG.md)"
+                                   % (display, raw, REPO_URL)),
+        ROOT / "README.en.md": readme("Source **%s** (`%s`) · [Published releases](%s/releases) · "
+                                      "[Changelog](CHANGELOG.md)" % (display, raw, REPO_URL)),
     }
 
 
@@ -249,7 +249,14 @@ def main(argv=None) -> int:
         return 0
     for path in changed:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(outputs[path], encoding="utf-8", newline="\n")
+        text = outputs[path]
+        if path in (ROOT / "README.md", ROOT / "README.en.md"):
+            # Compare normalized text, but only replace the marked bytes on disk.
+            start, end = "<!-- goal-teams-release:start -->", "<!-- goal-teams-release:end -->"
+            body = path.read_bytes().decode("utf-8")
+            inner = text.split(start, 1)[1].split(end, 1)[0].strip("\n")
+            text = replace_block(body, start, end, inner)
+        path.write_bytes(text.encode("utf-8"))
         print("wrote %s" % path.relative_to(ROOT))
     for path in stale:
         path.unlink()

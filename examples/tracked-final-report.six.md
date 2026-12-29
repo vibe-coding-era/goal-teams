@@ -25,9 +25,14 @@
 - **C ｜ 检查 / 执行结果**：新增 Evidence 3｜缺口 0｜阻塞 0｜[benchmark.md](.goal-teams/benchmark.md)
 - **A ｜ 改进 / 调整行动**：决策 `待决策`｜[loop-review.md](.goal-teams/loop-review.md)
 
+目标达成（gt check 通过）
+
+LOOP 改进建议：
+- 在任务包里写明 --expect 的失败特征，避免假 Red
+
 > ⚠ gt：本轮尚未记录决策（gt loop decide continue|replan|stop）
 > ⚠ gt：缺少下一步说明
 
 Benchmark：TDD 红绿 2 对｜检查 通过 1·失败 0｜评审 通过 4·驳回 0｜越界文件 0｜阻塞 0｜[benchmark.md](.goal-teams/benchmark.md)
 
-下一轮 LOOP：（未填写下一步：gt report --next "..." 或 gt loop decide ... --next）
+下一个任务：（未填写下一步：gt report --next "..." 或 gt loop decide ... --next）

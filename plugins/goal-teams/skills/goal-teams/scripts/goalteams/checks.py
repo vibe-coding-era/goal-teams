@@ -183,6 +183,25 @@ def spec_digest(task: Task) -> str:
     return sha256_text(canonical_json(task.spec()))
 
 
+def record_acceptance(ctx: Any, data: Dict[str, Any]) -> None:
+    """Bind a quoted conclusion to exactly the item and source shown to the operator."""
+    from .util import EXIT, GTError
+    from .completion import item_digest
+    state = ctx.active_goal_required()
+    cid = data["item"]
+    binds = data["binds"]
+    data.update(assurance="self_reported", goal=state.goal["id"], goal_seq=state.goal_seq,
+                binding_seq=state.binding_seqs[cid])
+
+    def check(current: State) -> None:
+        item = next((c for c in current.goal["criteria"] if c["id"] == cid), None)
+        if (not item or item.get("check") or current.binding_seqs.get(cid) != data["binding_seq"]
+                or item_digest(item["text"]) != binds["item_digest"]
+                or Live(ctx.project, current).source() != binds["source_digest"]):
+            raise GTError("验收项或源码已改变，请重新核对原始引述。", code=EXIT.conflict)
+    ctx.append("goal.accept", data, expect=check)
+
+
 def review_binding(project: Project, state: State, task: Task) -> Dict[str, Any]:
     scoped = scope_files(project.work_tree, task.scopes)
     digest, _ = gitinfo.files_digest(project.work_tree, scoped)

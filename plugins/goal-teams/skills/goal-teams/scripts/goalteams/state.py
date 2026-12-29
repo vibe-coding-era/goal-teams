@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import asdict
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
-from .models import RED_PAIRABLE, RED_VERIFIED, Criterion, Task
+from .models import RED_PAIRABLE, RED_VERIFIED, SPEC_FIELDS, Criterion, Task
 from .util import GTError
 
 __all__ = ["Task", "State", "reduce", "DEFAULT_ROUNDS", "STRUCTURAL_KEYS", "TERMINAL"]
 
 DEFAULT_ROUNDS = {"discussion": 1, "small": 1, "medium": 3, "large": 5, "direct": 1, "tracked": 3}
-STRUCTURAL_KEYS = {"deps", "parent", "scopes", "accept", "exit", "validator", "owner", "tdd", "kind", "artifacts",
-                   "budget", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition", "release_stage"}
+STRUCTURAL_KEYS = frozenset(SPEC_FIELDS) | {"release_stage"}
 TERMINAL = {"accepted", "cancelled"}
 # Events the reducer knows; anything else is reported, never silently applied (AC14).
 KNOWN_SCHEMAS = ("goal-teams/event@1", "goal-teams/event@2")
@@ -33,12 +32,15 @@ class State:
     def __init__(self) -> None:
         self.init: Optional[Dict[str, Any]] = None
         self.goal: Optional[Dict[str, Any]] = None
+        self.binding_seqs: Dict[str, int] = {}
+        self._suspect_criteria: Dict[str, str] = {}
         self.goal_history: List[Dict[str, Any]] = []
         self.tasks: "OrderedDict[str, Task]" = OrderedDict()
         self.plan: Dict[str, Any] = {"revision": 0, "applied_revision": 0, "frozen": False, "layers": [],
                                      "critical_path": [], "width": 0, "changes_since_apply": []}
         self.acceptances: List[Dict[str, Any]] = []
         self.unknown_events: List[Dict[str, Any]] = []
+        self.run_starts: Dict[int, Dict[str, Any]] = {}
         self.running: "OrderedDict[int, Dict[str, Any]]" = OrderedDict()  # run.started without a receipt yet
         self.interrupted_runs: List[Dict[str, Any]] = []
         self.recovery_errors: List[str] = []
@@ -63,6 +65,8 @@ class State:
         self.preflight: Optional[Dict[str, Any]] = None
         self.reports: List[Dict[str, Any]] = []
         self.graph_charges: List[Dict[str, Any]] = []
+        self.graph_consumed: Dict[str, Dict[str, int]] = {}
+        self.graph_operations: Set[str] = set()
         self.graph_errors: List[str] = []
         self.graph_findings: List[Dict[str, Any]] = []
         self.graph_code_digest: Optional[str] = None  # ephemeral live fact, never supplied by a ledger event
@@ -113,6 +117,7 @@ class State:
         goal.setdefault("size", "small" if goal["mode"] == "direct" else ("large" if goal["risk"] == "high" else "medium"))
         self._reset_goal_scope()
         self.goal = goal
+        self.binding_seqs = {c.id: seq for c in criteria}
         self.estimate = int(goal.get("rounds") or DEFAULT_ROUNDS.get(goal.get("size") or "medium", 3))
         self.round_events = {1: [dict(event, _round=1)]}
 
@@ -126,22 +131,43 @@ class State:
     def _on_goal_update(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
         if self.goal is None:
             return
-        for item in data.get("add_done", []):
-            number = len(self.goal["criteria"]) + 1
+        bound = data.get("bound_delivery") is True
+        additions = data.get("add_done") or []
+        # Only legacy *batch appends* accidentally copied the first command.
+        repeated = Counter(tuple(item["check"]) for item in additions
+                           if isinstance(item, dict) and item.get("check")) if not bound else {}
+        changed = bool(additions) or any(k in data and data[k] != self.goal.get(k)
+                                         for k in ("title", "mode", "impact"))
+        for item in additions:
             new = Criterion.normalize([item])[0]
-            if not isinstance(item, dict) or not item.get("id"):
-                new.id = "C%d" % number
+            if bound or not isinstance(item, dict) or not item.get("id"):
+                new.id = "C%d" % (len(self.goal["criteria"]) + 1)
             self.goal["criteria"].append(asdict(new))
             self.goal["done"].append(new.text)
+            self.binding_seqs[new.id] = seq
+            if new.check and repeated.get(tuple(new.check), 0) > 1:
+                self._suspect_criteria[new.id] = "旧版批量追加重复绑定命令（seq %d）" % seq
         edit = data.get("edit_done")
         if isinstance(edit, dict):
             for index, item in enumerate(self.goal["criteria"]):
-                if item["id"] == edit.get("id"):
-                    if edit.get("text") is not None:
-                        item["text"] = edit["text"]
-                        self.goal["done"][index] = edit["text"]
-                    if "check" in edit:
-                        item["check"] = edit["check"]
+                cid = item["id"]
+                if cid != edit.get("id"):
+                    continue
+                previous = dict(item)
+                if edit.get("text") is not None:
+                    item["text"] = edit["text"]
+                    self.goal["done"][index] = edit["text"]
+                if "check" in edit:
+                    item["check"] = edit["check"]
+                if item != previous or bound:
+                    self.binding_seqs[cid] = seq
+                if bound and ("check" in edit or not previous.get("check")):
+                    self._suspect_criteria.pop(cid, None)
+                elif previous.get("check") and previous["text"] != item["text"]:
+                    self._suspect_criteria[cid] = "修改文字时未明确重认命令（seq %d）" % seq
+                changed |= item != previous
+        if bound and changed:
+            self._structural_change("目标或完成标准变更")
         for key in ("size", "flags", "route", "title", "mode", "risk", "domains", "impact", "phase", "gates",
                     "user_requirements"):
             if key in data:
@@ -175,12 +201,15 @@ class State:
         if task is None:
             return
         changes = data.get("changes") or {}
+        structural = STRUCTURAL_KEYS.intersection(changes)
+        if data.get("bound_delivery") is True or (self.goal or {}).get("bound_delivery") is True:
+            structural = {k for k in structural if changes[k] != getattr(task, k)}
         for key, value in changes.items():
             if key in Task.__dataclass_fields__ and key not in ("id", "state", "reviews"):
                 setattr(task, key, value)
         task.updated_seq = seq
-        if STRUCTURAL_KEYS.intersection(changes):
-            self._structural_change("修改 %s（%s）" % (task.id, "、".join(sorted(STRUCTURAL_KEYS.intersection(changes)))))
+        if structural:
+            self._structural_change("修改 %s（%s）" % (task.id, "、".join(sorted(structural))))
 
     def _on_task_state(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
         task = self.tasks.get(data.get("id", ""))
@@ -216,10 +245,14 @@ class State:
         self._mark_applied(data, seq)
 
     def _on_plan_applied(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
+        # Legacy plans always advanced the revision. New plans only need another
+        # graph identity for new tasks or changed structural fields.
+        advance = data.get("bound_delivery") is not True
         for spec in data.get("tasks") or []:
             fields = {k: v for k, v in spec.items() if k in Task.__dataclass_fields__ and k not in ("state", "reviews")}
             task = self.tasks.get(spec.get("id", ""))
             if task is None:
+                advance = True
                 task = Task(**fields)
                 task.created_seq = seq
                 task.round_added = self.round
@@ -227,9 +260,11 @@ class State:
             else:
                 for key, value in fields.items():
                     if key != "id":
+                        if key in STRUCTURAL_KEYS and value != getattr(task, key):
+                            advance = True
                         setattr(task, key, value)
             task.updated_seq = seq
-        self._mark_applied(data, seq)
+        self._mark_applied(data, seq, advance)
         if data.get("graph") is not None:
             self._on_graph_frozen(event, data, seq)
 
@@ -242,7 +277,7 @@ class State:
             self.plan["graph"] = compiled
             graph_budget.status(self)
         except (GTError, ValueError, TypeError, KeyError, RuntimeError) as exc:
-            self.graph_errors.append(str(exc))
+            self.graph_errors.append("seq %s: %s" % (seq, exc))
 
     def _on_graph_finding(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
         self.graph_findings.append(dict(data, seq=seq))
@@ -250,10 +285,10 @@ class State:
     def _on_graph_context(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
         pass  # audit record only; it never changes task completion or allocations
 
-    def _mark_applied(self, data: Dict[str, Any], seq: int) -> None:
-        """An apply is itself a revision (the whole set was validated); the counter is the reducer's."""
+    def _mark_applied(self, data: Dict[str, Any], seq: int, advance: bool = True) -> None:
+        """The reducer owns the revision counter, never the submitted plan."""
         self.plan.update({
-            "revision": self.plan["revision"] + 1,
+            "revision": self.plan["revision"] + int(advance),
             "frozen": True,
             "layers": data.get("layers", []),
             "critical_path": data.get("critical_path", []),
@@ -264,15 +299,18 @@ class State:
         self.plan["applied_revision"] = self.plan["revision"]
 
     def _on_run_started(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
-        current = self.goal.get("id") if self.goal else None
-        if data.get("goal") is not None and data["goal"] != current:
+        if not self._current_goal(data):
+            if data.get("graph_charge") is not None:
+                self.graph_errors.append("预算事件属于另一目标：seq %s" % seq)
             return
         if data.get("graph_charge") is not None:
             from . import graph_budget
-            graph_budget.observe(self, data["graph_charge"])
-        elif self.plan.get("graph") is not None and data.get("task"):
+            graph_budget.observe(self, data["graph_charge"], data, seq)
+        elif data.get("task") and (self.plan.get("graph") is not None or "goal_seq" in data
+                                  or data.get("bound_delivery") is True
+                                  or (self.goal or {}).get("bound_delivery") is True):
             self.graph_errors.append("任务命令缺少原子预算消费：seq %s" % seq)
-        self.running[seq] = dict(data, seq=seq, ts=event.get("ts"), actor=event.get("actor"))
+        self.run_starts[seq] = self.running[seq] = dict(data, seq=seq, ts=event.get("ts"), actor=event.get("actor"))
 
     def _on_run_interrupted(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
         from . import run_recovery
@@ -282,13 +320,12 @@ class State:
         receipt = dict(data)
         receipt.update({"type": event.get("type"), "seq": seq, "ts": event.get("ts"),
                         "actor": event.get("actor"), "round": self.round})
-        started = receipt.get("started")
-        if isinstance(started, int):
-            self.running.pop(started, None)
-        current = self.goal.get("id") if self.goal else None
-        if receipt.get("goal") is not None and receipt["goal"] != current:
-            self.foreign_receipts.append(receipt)  # started under a goal that was replaced meanwhile
+        if not self._current_goal(receipt):
+            self.foreign_receipts.append(receipt)
             return
+        started = receipt.get("started")
+        if type(started) is int:
+            self.running.pop(started, None)
         if receipt.get("late"):
             self.foreign_receipts.append(receipt)  # landed after its task spec changed or the goal closed (AC12)
             return
@@ -445,6 +482,19 @@ class State:
         self.reports.append(dict(data, seq=seq, ts=event.get("ts")))
 
     # ---------------------------------------------------------------- queries
+    @property
+    def goal_seq(self) -> int:
+        return (self.goal or {}).get("seq", 0)
+
+    def _current_goal(self, row: Dict[str, Any]) -> bool:
+        seq = row.get("goal_seq", self.goal_seq)
+        return (type(seq) is int and seq == self.goal_seq
+                and row.get("goal") in (None, (self.goal or {}).get("id")))
+
+    @property
+    def suspect_criteria(self) -> Dict[str, str]:
+        return dict(self._suspect_criteria) if (self.goal or {}).get("status") == "active" else {}
+
     def active_tasks(self) -> List[Task]:
         return [t for t in self.tasks.values() if t.active]
 
@@ -470,8 +520,8 @@ class State:
         return task.complete and all(c.complete for c in self.children(task.id))
 
     def is_ready(self, task: Task) -> bool:
-        return task.state == "pending" and all(
-            self.tasks[d].complete for d in task.deps if d in self.tasks and self.tasks[d].active)
+        from . import graph_contract
+        return task.id in graph_contract.ready_tasks(self)
 
     def edges(self) -> List[Tuple[str, str]]:
         """``(before, after)``: dependencies first; subtasks before their parent."""
@@ -647,15 +697,32 @@ class State:
                 return receipt
         return None
 
+    def _matches_binding(self, row: Dict[str, Any], criterion_id: str) -> bool:
+        """Reject pre-edit evidence and explicit identities that contradict this goal."""
+        lower = self.binding_seqs.get(criterion_id, -1)
+        if row.get("seq", 0) <= lower:
+            return False
+        for identity in (row, row.get("binds", {})):
+            if not isinstance(identity, dict) or not self._current_goal(identity):
+                return False
+            binding = identity.get("binding_seq", lower)
+            if type(binding) is not int or binding != lower:
+                return False
+        return True
+
     def criterion_runs(self, criterion_id: str) -> List[Dict[str, Any]]:
         """Acceptance runs (``gt run - --kind acceptance --name C1``) of one criterion, oldest first."""
+        lower = self.binding_seqs.get(criterion_id, -1)
         return [r for r in self.receipts.values() if r.get("type") == "run" and r.get("kind") == "acceptance"
-                and r.get("name") == criterion_id and not r.get("invalid") and r.get("id") not in self.retired]
+                and r.get("name") == criterion_id and not r.get("invalid") and r.get("id") not in self.retired
+                and self._matches_binding(r, criterion_id)
+                and ("started" not in r or (type(r["started"]) is int and r["started"] > lower
+                     and self._matches_binding(self.run_starts.get(r["started"], {}), criterion_id)))]
 
     def latest_acceptance(self, criterion_id: str) -> Optional[Dict[str, Any]]:
         """The latest manual acceptance (``gt goal accept``) recorded for one criterion."""
         for item in reversed(self.acceptances):
-            if item.get("item") == criterion_id:
+            if item.get("item") == criterion_id and self._matches_binding(item, criterion_id):
                 return item
         return None
 

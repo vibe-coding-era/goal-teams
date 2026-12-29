@@ -19,7 +19,11 @@ EVENT_SCHEMAS = ("goal-teams/event@1", EVENT_SCHEMA)  # the reducer reads both; 
 MANIFEST_SCHEMA = "goal-teams/manifest@1"
 MANIFEST_MIN_READER = "2.9.0"   # the first gt that writes manifests; raised only when the format changes
 # Capabilities this reader implements. A manifest that requires one we do not have is refused (AC14).
-READER_CAPABILITIES = frozenset()
+READER_CAPABILITIES = frozenset({"bound_delivery"})
+PROTECTED = frozenset({
+    "goal", "goal.update", "goal.accept", "goal.finished", "task.add", "task.edit",
+    "task.state", "plan.applied", "plan.freeze", "review", "run.started", "loop.lease", "loop.decide",
+})
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "schema": CONFIG_SCHEMA,
@@ -57,6 +61,7 @@ def find_root(start: Path, explicit: Optional[str] = None) -> Path:
 class Project:
     def __init__(self, root: Path, cwd: Optional[Path] = None) -> None:
         self.root = root
+        self.time_guard: Optional[Callable[[str, str], None]] = None
         self.state = root / STATE_DIRNAME
         cwd = (cwd or Path.cwd()).resolve()
         work = gitinfo.toplevel(cwd)
@@ -140,7 +145,9 @@ class Project:
             return None
         except ValueError as exc:
             raise GTError("manifest.json 不是有效 JSON：%s" % exc, code=EXIT.blocked)
-        return data if isinstance(data, dict) else None
+        if not isinstance(data, dict):
+            raise GTError("manifest.json 必须为对象", code=EXIT.blocked)
+        return data
 
     def new_manifest(self) -> Dict[str, Any]:
         work = self.work_tree
@@ -171,18 +178,35 @@ class Project:
         if manifest.get("schema") != MANIFEST_SCHEMA:
             raise GTError("manifest.json 的 schema 是 %s，本版本只认识 %s；不能据此判定或追加。" % (
                 manifest.get("schema"), MANIFEST_SCHEMA), code=EXIT.blocked)
+        if manifest.get("event_schema", EVENT_SCHEMA) not in EVENT_SCHEMAS:
+            raise GTError("manifest.json 的 event_schema 不受支持", code=EXIT.blocked)
         need = str(manifest.get("min_reader") or "0")
         if _version_tuple(need) > _version_tuple(VERSION):
             raise GTError("账本要求 gt ≥ %s（manifest.json 的 min_reader），当前是 %s；请升级 gt，本版本不判定也不追加。" % (
                 need, VERSION), code=EXIT.blocked)
-        missing = [c for c in (manifest.get("required_capabilities") or []) if c not in READER_CAPABILITIES]
+        caps = manifest.get("required_capabilities", [])
+        if not isinstance(caps, list) or not all(isinstance(c, str) for c in caps):
+            raise GTError("manifest.json 的 required_capabilities 无效", code=EXIT.blocked)
+        missing = [c for c in caps if c not in READER_CAPABILITIES]
         if missing:
             raise GTError("账本要求本版本没有的能力：%s（manifest.json 的 required_capabilities）；不能据此判定或追加。" % (
                 ", ".join(map(str, missing))), code=EXIT.blocked)
 
+    def _protect_delivery(self) -> None:
+        manifest = self.manifest()
+        if manifest is None:
+            raise GTError("缺少 manifest.json", code=EXIT.blocked)
+        capabilities = manifest.setdefault("required_capabilities", [])
+        if "bound_delivery" not in capabilities:
+            capabilities.append("bound_delivery")
+            self._atomic_json(self.manifest_path, manifest)
+
     def _atomic_json(self, path: Path, data: Dict[str, Any]) -> None:
         tmp = path.with_name("%s.%d.tmp" % (path.name, os.getpid()))
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as out:
+            out.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
         os.replace(tmp, path)
 
     # ---- ledger ----------------------------------------------------------------
@@ -204,10 +228,16 @@ class Project:
 
     def events(self) -> List[Dict[str, Any]]:
         self.check_manifest()
+        return self._decode(self.read_lines())
+
+    def _decode(self, lines: List[str]) -> List[Dict[str, Any]]:
         out = []
-        for number, line in enumerate(self.read_lines(), start=1):
+        for number, line in enumerate(lines, start=1):
             try:
-                out.append(json.loads(line))
+                event = json.loads(line)
+                if not isinstance(event, dict) or event.get("schema") not in EVENT_SCHEMAS:
+                    raise GTError("账本第 %d 行的 schema 无法识别" % number, code=EXIT.blocked)
+                out.append(event)
             except ValueError:
                 raise GTError("账本第 %d 行损坏：%s" % (number, self.ledger_path),
                               hint="运行 gt verify 查看详情；不要手工编辑账本。")
@@ -237,8 +267,9 @@ class Project:
             lines = self.read_lines()
             if not reset_head:
                 self._check_head(lines)
+            events = self._decode(lines)
             if expect is not None:
-                expect([json.loads(line) for line in lines])
+                expect(events)
             prev = sha256_text(lines[-1]) if lines else ZERO_HASH
             seq = 1
             if lines:
@@ -249,7 +280,23 @@ class Project:
             commit: Optional[Callable[[], None]] = None
             if prepare is not None:
                 data, commit = prepare(seq, prev)
-            event = {"schema": EVENT_SCHEMA, "seq": seq, "ts": now_iso(), "type": event_type,
+            if event_type in PROTECTED:
+                self._protect_delivery()
+            signing = event_type == "goal.finished" or (
+                event_type == "loop.decide" and data.get("outcome") == "achieved")
+            deadline = None
+            if signing or event_type in ("run.started", "loop.reserve"):
+                from .state import reduce
+                lease = reduce(events).lease or {}
+                if lease.get("status") == "active":
+                    deadline = lease.get("deadline_at")
+            # Use the proposed event time, never a timestamp sampled before expect/prepare.
+            stamp = now_iso()
+            if deadline and stamp >= deadline:
+                raise GTError("timed_out: 已达到监督器总截止时间。", code=EXIT.blocked)
+            if self.time_guard is not None:
+                self.time_guard("goal.finished" if signing else event_type, stamp)
+            event = {"schema": EVENT_SCHEMA, "seq": seq, "ts": stamp, "type": event_type,
                      "actor": actor, "data": data, "prev": prev}
             line = canonical_json(event)
             # 1. intent: what is about to be appended (so a crash between the next two writes is recoverable)
@@ -282,6 +329,15 @@ class Project:
                           hint="运行 gt verify；确认原因后可用 gt verify --reset-head --reason \"...\"。")
         return data if isinstance(data, dict) else None
 
+    def _pending_receipt(self, event: Dict[str, Any]) -> bool:
+        """Only an interrupted commit requires a local log. Archived ledgers are portable."""
+        data = event.get("data") or {}
+        digest = data.get("log_sha256")
+        if not digest or data.get("log") != ".goal-teams/evidence/R%d.log" % event["seq"]:
+            return False
+        path = self.evidence_dir / ("R%d.log" % event["seq"])
+        return path.is_symlink() or not path.is_file() or sha256_file(path) != digest
+
     def _recover(self) -> None:
         """Finish or forget the previous append from its journal (under the lock).
 
@@ -305,6 +361,8 @@ class Project:
             if sha256_text(last) != journal.get("sha256"):
                 raise GTError("journal 记录的待写事件（seq %d）与账本末行不一致：账本在 gt 之外被改写，拒绝继续追加。" % seq,
                               hint="运行 gt verify；确认原因后可用 gt verify --reset-head --reason \"...\"。")
+            if self._pending_receipt(json.loads(last)):
+                raise GTError("回执归位中断，保留 journal。请恢复对应的原始日志，禁止重放命令。", code=EXIT.blocked)
             head = self.read_head()
             if head is None or int(head.get("seq") or 0) < seq:
                 self._write_head(seq, last)
@@ -432,6 +490,12 @@ class Project:
                     problems.append("上一次写入在更新链头前中断（seq %d）：下一次 gt 命令会按 journal 补齐" % last_seq)
                 else:
                     problems.append("账本在 gt 之外多了 %d 条事件（ledger.head 记录到 seq %d）" % (last_seq - head_seq, head_seq))
+        if lines and self.journal_path.exists():
+            try:
+                if self._pending_receipt(json.loads(lines[-1])):
+                    problems.append("回执归位中断，保留 journal，不能确认当前命令证据")
+            except (ValueError, TypeError, KeyError, AttributeError):
+                problems.append("待恢复的回执格式无效")
         for number, line in enumerate(lines, start=1):
             try:
                 schema = json.loads(line).get("schema")

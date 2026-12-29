@@ -195,7 +195,15 @@ def finish_goal(ctx: Ctx, release: bool = False, timeout: Optional[float] = None
     if close_guard is not None:
         close_guard(state)
     result = _judge(ctx, state, release=release)
+    if not no_rerun and close_guard is None:
+        # A timed-out check has no usable result. A later manual finish may retry it.
+        for row in result.criteria:
+            runs = state.criterion_runs(row["id"])
+            if row["status"] == "failed" and runs and runs[-1].get("timed_out"):
+                row["status"] = "stale"
     repaired = repair_evidence(ctx, state, result, timeout) if not no_rerun else []
+    if close_guard is not None:
+        close_guard(ctx.state(refresh=True))
     repaired += _direct_auto_done(ctx)
     if repaired:
         state = ctx.state(refresh=True)
