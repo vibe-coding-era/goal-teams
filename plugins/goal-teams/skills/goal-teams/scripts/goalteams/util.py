@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import hashlib
 import json
 import os
@@ -249,11 +250,23 @@ class FileLock:
 
     def __enter__(self) -> "FileLock":
         start = time.monotonic()
+        denied_retries = 0
         while True:
             try:
                 self._fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.write(self._fd, ("%d %s %s\n" % (os.getpid(), _HOST, now_iso())).encode("ascii", "replace"))
-                return self
+            except PermissionError as error:
+                # On Windows, a concurrent unlink can briefly deny O_EXCL creation.
+                # The CRT may report only EACCES. Never infer stale ownership from it.
+                remaining = self.timeout - (time.monotonic() - start)
+                if (os.name != "nt" or error.errno != errno.EACCES
+                        or getattr(error, "winerror", None) not in (None, 5, 32, 33)
+                        or denied_retries >= 5 or remaining <= 0):
+                    raise
+                denied_retries += 1
+                time.sleep(min(0.05, remaining))
+                if time.monotonic() - start >= self.timeout:
+                    raise
+                continue
             except FileExistsError:
                 if self._holder_gone():
                     try:
@@ -261,6 +274,9 @@ class FileLock:
                         continue
                     except OSError:
                         pass  # e.g. still open on Windows: wait like any other holder
+            else:
+                os.write(self._fd, ("%d %s %s\n" % (os.getpid(), _HOST, now_iso())).encode("ascii", "replace"))
+                return self
             if time.monotonic() - start > self.timeout:
                 raise GTError(
                     "账本被另一个 gt 进程锁定：%s" % self.path,

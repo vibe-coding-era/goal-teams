@@ -188,8 +188,11 @@ def _deadline(state: State, budget: Dict[str, Any]) -> Tuple[Optional[str], floa
             return deadline, min(remaining, float(budget["minutes"]) - consumed(state)["minutes"])
     total = float(budget.get("minutes") or 0)
     remaining = total - consumed(state)["minutes"]
-    deadline = (_parse(now_iso()) + _dt.timedelta(minutes=max(remaining, 0))).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return deadline, remaining
+    now = _parse(now_iso())
+    deadline = (now + _dt.timedelta(minutes=max(remaining, 0))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # The lease stores whole seconds. Bound the first monotonic clock by the
+    # same interval as a takeover, even if the wall clock stalls or moves back.
+    return deadline, min(remaining, (_parse(deadline) - now).total_seconds() / 60.0)
 
 
 def _parse(text: str) -> _dt.datetime:

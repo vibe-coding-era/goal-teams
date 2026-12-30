@@ -1,4 +1,4 @@
-"""Release must survive short Windows sharing conflicts without hiding lock leaks."""
+"""Lock acquisition and release must survive short Windows sharing conflicts without hiding errors."""
 import errno
 import os
 import tempfile
@@ -15,6 +15,64 @@ def sharing_error(code=32):
     error = PermissionError(errno.EACCES, "the file is in use by another process")
     error.winerror = code
     return error
+
+
+class FileLockAcquireTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="gt-open-lock-")
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / ".lock"
+
+    def test_windows_transient_open_denial_retries_exclusive_create(self):
+        real_open = os.open
+        for code in (None, 5, 32, 33):
+            with self.subTest(code=code):
+                attempts = []
+
+                def busy(name, flags):
+                    attempts.append(flags)
+                    if len(attempts) <= 2:
+                        if code is None:
+                            raise PermissionError(errno.EACCES, "Permission denied", name)
+                        raise sharing_error(code)
+                    return real_open(name, flags)
+
+                with mock.patch.object(util.os, "name", "nt"), mock.patch.object(util.os, "open", busy):
+                    with util.FileLock(self.path):
+                        self.assertTrue(self.path.is_file())
+                self.assertEqual(attempts, [os.O_CREAT | os.O_EXCL | os.O_WRONLY] * 3)
+                self.assertFalse(self.path.exists())
+
+    def test_access_denial_never_unlinks_a_lock_and_has_a_bound(self):
+        self.path.write_text("owner", encoding="ascii")
+        for platform, code, timeout in (("nt", None, 20), ("nt", 5, 20), ("nt", 32, 0),
+                                        ("posix", 5, 20), ("nt", 1314, 20)):
+            with self.subTest(platform=platform, code=code, timeout=timeout):
+                denied = sharing_error(code) if code else PermissionError(errno.EACCES, "denied")
+                with mock.patch.object(util.os, "name", platform), \
+                        mock.patch.object(util.os, "open", side_effect=denied) as opened, \
+                        mock.patch.object(util.time, "sleep") as sleep:
+                    with self.assertRaises(PermissionError) as caught:
+                        with util.FileLock(self.path, timeout=timeout):
+                            self.fail("no lock was acquired")
+                self.assertIs(caught.exception, denied)
+                if platform == "nt" and timeout and code in (None, 5):
+                    self.assertGreater(opened.call_count, 1)
+                    self.assertLessEqual(opened.call_count, 10)
+                    self.assertGreater(sleep.call_count, 0)
+                else:
+                    self.assertEqual(opened.call_count, 1)
+                self.assertEqual(self.path.read_text(encoding="ascii"), "owner")
+
+        with mock.patch.object(util.os, "name", "nt"), \
+                mock.patch.object(util.os, "open", side_effect=sharing_error()) as opened, \
+                mock.patch.object(util.time, "monotonic", side_effect=[0, 0, 0.01]), \
+                mock.patch.object(util.time, "sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                with util.FileLock(self.path, timeout=0.01):
+                    self.fail("expired attempt acquired a lock")
+        sleep.assert_called_once_with(0.01)
+        self.assertEqual(opened.call_count, 1)
 
 
 class FileLockReleaseTests(unittest.TestCase):

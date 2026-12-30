@@ -271,6 +271,9 @@
    ],
    "status": "passed",
    "tests": [
+    "test_v295_filelock.FileLockAcquireTests.test_windows_transient_open_denial_retries_exclusive_create",
+    "test_v295_filelock.FileLockAcquireTests.test_access_denial_never_unlinks_a_lock_and_has_a_bound",
+    "test_gt_integrity.RunReceiptTests.test_concurrent_runs_all_succeed",
     "test_gt_integrity.ExternalReviewTests.test_r05_concurrent_duplicate_ids_are_refused_under_the_lock",
     "test_gt_integrity.ExternalReviewTests.test_r05_state_change_is_rechecked_under_the_lock",
     "test_completion.PlanTests.test_plan_apply_is_atomic",

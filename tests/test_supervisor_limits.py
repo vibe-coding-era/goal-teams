@@ -33,6 +33,18 @@ class Limits(unittest.TestCase):
 
     def test_limit_applies_to_each_repair(self):
         r = self.prepare(["import time;time.sleep(2)", "open('.goal-teams/late','w').close()"])
+        # A fast host can finish settling a timed-out check before the next wall-clock tick.
+        from goalteams.util import GTError
+        stamp = "2026-10-18T08:00:00Z"
+        with patch.object(supervisor, "now_iso", return_value=stamp):
+            end, minutes = supervisor._deadline(state.reduce(r.events()), {"minutes": 0.02})
+            self.assertEqual(end, "2026-10-18T08:00:01Z")
+            clock = supervisor.Deadline(end, minutes, 100.0)
+            with patch.object(supervisor.time, "monotonic", return_value=100.08):
+                first = clock.limit(10)
+            with patch.object(supervisor.time, "monotonic", return_value=100.08 + first + 0.03):
+                with self.assertRaisesRegex(GTError, "timed_out"):
+                    clock.limit(10)
         result = self.execute("--minutes", "0.02", "--round-minutes", "1")
         self.assertFalse((r.path / ".goal-teams/late").exists(), "second command started after deadline")
         self.assertEqual(result["outcome"], "timed_out")
