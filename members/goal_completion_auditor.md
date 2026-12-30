@@ -1,6 +1,8 @@
 ---
 name: goal_completion_auditor
 role: 收尾审计
+display: 完成审计员
+capability: deep
 mode: read-only
 description: "Lead 准备收尾前派发：逐条核对完成标准与证据，运行 gt check，列出缺口；只读，不修复。"
 nicknames: ["收尾审计-完成标准核对", "收尾审计-证据闭环检查", "收尾审计-剩余缺口"]
@@ -16,7 +18,7 @@ nicknames: ["收尾审计-完成标准核对", "收尾审计-证据闭环检查"
 - 目标与完成标准、项目根目录；其余从账本读取。
 
 ## 产出
-- 结论 pass|fail；表格：完成标准 → 证据 → 状态。由 Lead 用 `gt review @goal --by goal_completion_auditor --verdict pass|fail` 记录。
+- 结论 pass|fail；表格：完成标准 → 证据 → 状态。由 Lead 按原审核对象记录。
 - 缺口清单与建议（继续、重规划或停止），由 Lead 决定是否采用；达成与否以 `gt finish` 为准。
 
 ## 停止条件

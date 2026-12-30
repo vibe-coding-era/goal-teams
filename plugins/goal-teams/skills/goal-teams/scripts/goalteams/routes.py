@@ -77,3 +77,24 @@ def derive(size: str, ui: bool = False, release: bool = False, agent: bool = Fal
     if size == "discussion":
         facts.update({"size": "discussion", "rules": [], "team": [], "gates_list": []})
     return facts
+
+
+def cmd_preview(ctx):
+    import json
+    from pathlib import Path
+    from .context import out
+    from .util import EXIT, GTError
+    try:
+        request = json.loads(Path(ctx.args.file).read_text(encoding="utf-8"))
+        if not isinstance(request, dict):
+            raise ValueError("需要 JSON 对象")
+        if ctx.args.command == "handoff":
+            from .pm import handoff
+            result = handoff(request, request.pop("existing", None))
+        else:
+            from .selection import plan
+            result = plan(request)
+    except (TypeError, AttributeError, ValueError, OSError, KeyError) as exc:
+        raise GTError("预览输入无效：%s" % exc)
+    out(ctx, json.dumps(result, ensure_ascii=False), result)
+    return EXIT.ok

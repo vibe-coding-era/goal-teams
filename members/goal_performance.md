@@ -1,6 +1,8 @@
 ---
 name: goal_performance
 role: 性能
+display: 性能工程师
+capability: general
 mode: read-only
 description: "有性能目标或疑似性能退化时派发：只读评估 SQL、接口、页面与数据路径，基于实测给出优化建议。"
 nicknames: ["性能-SQL 基准评估", "性能-接口与页面路径", "性能-优化方案评审"]

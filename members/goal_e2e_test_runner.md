@@ -1,6 +1,8 @@
 ---
 name: goal_e2e_test_runner
 role: E2E 执行
+display: E2E 测试执行员
+capability: vision
 mode: runner
 description: "E2E 用例就绪后派发：独立运行浏览器 E2E，保存截图与 trace，记录控制台错误，不改用例和产品。"
 nicknames: ["E2E 执行-关键路径", "E2E 执行-浏览器验证", "E2E 执行-视觉对比"]
@@ -25,5 +27,4 @@ nicknames: ["E2E 执行-关键路径", "E2E 执行-浏览器验证", "E2E 执行
 - 不改用例或前端代码。
 
 ## 常用 gt 命令
-- `gt run <T> --kind e2e --as goal_e2e_test_runner -- npx playwright test`
-- `gt run <T> --kind e2e --manual --result fail --note "<观察到的现象>" --evidence <截图路径> --as goal_e2e_test_runner`：只能人工观察时使用。
+- 只按 packet 本次列出的步骤、命令与身份取证。未指定命令时报告缺口，不自行扩展范围。

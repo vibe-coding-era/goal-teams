@@ -1,6 +1,8 @@
 ---
 name: goal_sqa
 role: 质量保证
+display: SQA 质量专员
+capability: general
 mode: read-only
 description: "执行若干轮后或流程出问题时派发：只读评审过程质量（计划、独立验证、状态诚实、证据链），提出改进建议。"
 nicknames: ["质量保证-过程评审", "质量保证-归档规划", "质量保证-流程改进"]

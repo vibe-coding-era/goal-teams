@@ -1,4 +1,4 @@
-"""Codex CLI headless sessions: ``codex exec --json [--sandbox ...] <prompt>``."""
+"""Codex CLI headless entry with a fresh exec and the complete prompt on stdin."""
 
 from __future__ import annotations
 
@@ -27,7 +27,10 @@ class CodexAdapter(HostAdapter):
         return out
 
     def command(self, prompt: str) -> List[str]:
-        return ["codex", "exec", "--json", *self.extra_args, prompt]
+        return ["codex", "exec", "--json", *self.extra_args, "-"]
+
+    def stdin_text(self, prompt: str) -> str:
+        return prompt
 
     def collect_usage(self, log_text: str) -> Dict[str, Any]:
         totals: Dict[str, int] = {}

@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .base import HostAdapter, item
@@ -28,11 +29,13 @@ class FakeAdapter(HostAdapter):
                 "token_usage": item("documented", "GT_FAKE_USAGE line"), "monetary_cost": item("documented", "GT_FAKE_USAGE line")}
 
     def command(self, prompt: str) -> List[str]:
-        handle = tempfile.NamedTemporaryFile("w", suffix=".md", prefix="gt-prompt-", delete=False, encoding="utf-8")
-        handle.write(prompt)
-        handle.close()
-        os.environ["GT_FAKE_PROMPT_FILE"] = handle.name
-        return [sys.executable, os.environ.get("GT_FAKE_HOST", ""), handle.name, *self.extra_args]
+        return [sys.executable, os.environ.get("GT_FAKE_HOST", ""), prompt, *self.extra_args]
+
+    def launch(self, prompt, cwd, log_path, timeout, env):
+        with tempfile.TemporaryDirectory(prefix="gt-prompt-") as folder:
+            path = Path(folder) / "input.md"
+            path.write_bytes(prompt.encode("utf-8"))
+            return super().launch(str(path), cwd, log_path, timeout, dict(env, GT_FAKE_PROMPT_FILE=str(path)))
 
     def collect_usage(self, log_text: str) -> Dict[str, Any]:
         for line in log_text.splitlines():

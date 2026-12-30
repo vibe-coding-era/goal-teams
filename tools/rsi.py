@@ -16,7 +16,11 @@ answers, original artifacts and preregistration time. Only then pass their
 --source-digest (SHA-256 of the canonical [manifest, runs, scores] array).
 A digest detects changes, cannot authenticate a source or grant approval.
 For real stage 2 include proposal_receipts in each batch, one per method
-in order, binding method, base, fault, proposal, config and consumed units.
+in order, binding method, base, fault, proposal, config, consumed units,
+fee and source. Explicitly record zero fees. Each run or proposal represents
+one inclusive charge (including retries and child work). When the same bill
+is attached twice, repeat its source and charge_id. A meter alone is not
+an invoice ID. Verify the mapping with the independent custodian.
 """
 from __future__ import annotations
 
@@ -144,7 +148,8 @@ def registration(m):
                 require(isinstance(receipts, list) and len(receipts) == 2)
                 for i, receipt in enumerate(receipts):
                     config(receipt["config"])
-                    require(receipt == dict(method=m["methods"][i], base=m["base"], fault=b["fault"],
+                    binding = {k: v for k, v in receipt.items() if k not in ("fee", "source", "charge_id")}
+                    require(binding == dict(method=m["methods"][i], base=m["base"], fault=b["fault"],
                                             proposal=b["proposals"][i], config=m["config"],
                                             units=count(receipt["units"])), "proposal_mismatch")
         require(isinstance(b["tasks"], list) and b["tasks"])
@@ -171,13 +176,30 @@ def registration(m):
     return slots, arms, seen
 
 
-def observe_cost(rows, slots, m, result, risks):
+def observe_cost(rows, slots, m, result, risks, holds):
     """Preserve trace-backed budget alerts before validating uniqueness or scores.
 
     For conflicting receipts use the largest observed fee per scheduled slot.
     This is a stop signal, never a settlement of a disputed or repeated charge.
     """
+    cost = result["cost"]
     fees = {}
+    # Resolve duplicate scheduled slots before joining by the meter's charge ID.
+    charges = {}
+
+    def add(slot, receipt):
+        fee, source = receipt.get("fee"), receipt.get("source")
+        if fee is None or not label(source):
+            holds.add("unknown_cost")
+            return
+        if type(fee) is not int or fee < 0:
+            return  # checked by the input validator
+        charge = receipt.get("charge_id")
+        key = (source, charge) if label(charge) else slot
+        if key in fees and fees[key] != fee:
+            holds.add("conflicting_fee")
+        fees[key] = max(fees.get(key, 0), fee)
+
     for row in rows or []:
         if not isinstance(row, dict) or row.get("manifest") != result["manifest_digest"]:
             continue
@@ -193,15 +215,32 @@ def observe_cost(rows, slots, m, result, risks):
             continue
         fee, units = trace.get("fee"), trace.get("units")
         if type(fee) is int and fee >= 0 and label(trace.get("source")):
-            fees[key] = max(fees.get(key, 0), fee)
+            if key not in charges or fee > charges[key]["fee"]:
+                charges[key] = trace
         if type(units) is int and units > m["config"]["max_units"]:
             risks.add("over_budget")
-    result["cost"]["known_fee"] = sum(fees.values())
-    if result["cost"]["known_fee"] > m["budget"]:
-        risks.add("over_budget")
+    for slot, trace in charges.items():
+        add(slot, trace)
+    cost["proposals"] = []
     for batch in m["batches"]:
-        if any(p["units"] > m["config"]["max_units"] for p in batch.get("proposal_receipts", [])):
-            risks.add("over_budget")
+        for p in batch.get("proposal_receipts", []):
+            if p["units"] > m["config"]["max_units"]:
+                risks.add("over_budget")
+            cost["units"] += p["units"]
+            cost["proposals"].append(dict(batch=batch["id"], **{k: p.get(k) for k in
+                                     ("proposal", "units", "fee", "source", "charge_id")}))
+            add(p["proposal"], p)
+    cost["known_fee"] = sum(fees.values())
+    if cost["known_fee"] > m["budget"]:
+        risks.add("over_budget")
+    # Validate new billing fields only after all usable observations are recorded.
+    for batch in m["batches"]:
+        for p in batch.get("proposal_receipts", []):
+            if p.get("fee") is not None:
+                count(p["fee"])
+            if "charge_id" in p:
+                require(label(p["charge_id"]), "invalid_charge_id")
+    cost["fee"] = None if {"unknown_cost", "conflicting_fee"} & holds else cost["known_fee"]
 
 
 def index(rows, slots):
@@ -245,7 +284,10 @@ def inspect_slot(key, run, score, spec, m, result, holds):
         return None, "missing_trace"
     t = run["trace"]
     require(run["trace_sha"] == digest(t), "trace_mismatch")
-    fields({"loaded": None, **t}, "slot origin task loaded proposal config activated writes interventions seconds units fee source")
+    fields({"loaded": None, "charge_id": None, **t},
+           "slot origin task loaded proposal config activated writes interventions seconds units fee source charge_id")
+    if "charge_id" in t:
+        require(label(t["charge_id"]), "invalid_charge_id")
     require(t["slot"] == list(key) and t["task"] == task["snapshot"] and t["origin"] == m["origin"],
             "wrong_trace")
     require(t["proposal"] == proposal, "wrong_proposal")
@@ -265,7 +307,7 @@ def inspect_slot(key, run, score, spec, m, result, holds):
             holds.add("unknown_cost")
         else:
             count(value)
-            if cost[field] is not None:
+            if field != "fee" and cost[field] is not None:
                 cost[field] += value
     require((t["source"] is None and t["fee"] is None) or label(t["source"]), "missing_fee_source")
     if run["status"] != "ok":
@@ -298,6 +340,9 @@ def compare(m, runs, arms, observed, result, risks, holds):
                 false |= new[1] - values[1][1]
                 for arm, value in zip(arms, values):
                     points[arm] += value[2]
+            missed = set(task["critical"]) - new[0]
+            if missed:
+                risks.add("critical_miss")
             critical = lost.intersection(task["critical"])
             if critical:
                 risks.add("critical_loss")
@@ -308,7 +353,7 @@ def compare(m, runs, arms, observed, result, risks, holds):
             group = task["group"]
             groups[group] = groups.get(group, 0) + len(gained) - len(lost)
             detail = dict(batch=b["id"], case_id=q, group=group, lost_ids=sorted(lost), gained_ids=sorted(gained),
-                          new_false_positives=sorted(false), critical_loss=sorted(critical))
+                          new_false_positives=sorted(false), critical_loss=sorted(critical), critical_miss=sorted(missed))
             for name in ("lost_ids", "gained_ids", "new_false_positives"):
                 result[name].extend(detail[name])
             detail["arms"] = {arm: dict(hits=sorted(v[0]), missed=sorted(set(task["defects"])-v[0]),
@@ -317,6 +362,8 @@ def compare(m, runs, arms, observed, result, risks, holds):
                 trace = runs[key]["trace"]
                 detail["arms"][arm]["cost"] = {k: trace[k] for k in
                                                ("seconds", "units", "fee", "source", "interventions")}
+                if "charge_id" in trace:
+                    detail["arms"][arm]["cost"]["charge_id"] = trace["charge_id"]
             result["cases"].append(detail)
         if second:
             start, prior = points["P1"] - points["S"], points["P1"] - points["P0"]
@@ -347,7 +394,7 @@ def judge(directory, source_digest=None):
         slots, arms, reserved = registration(m)
         result.update(study_id=m["study_id"], denominator=len(slots), manifest_digest=digest(m))
         result["cost"]["currency"] = m["currency"]
-        observe_cost(rows, slots, m, result, risks)
+        observe_cost(rows, slots, m, result, risks, holds)
         scores = read(directory / "scores.json")
         result["source_digest"] = digest([m, rows, scores])
         if source_digest is not None:

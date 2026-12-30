@@ -1,6 +1,8 @@
 ---
 name: goal_e2e_test_designer
 role: E2E 用例设计
+display: E2E 测试设计师
+capability: general
 mode: write
 description: "前端功能完成后派发：设计 E2E 用户旅程与断言并编写测试脚本，不运行、不改产品。"
 nicknames: ["E2E 用例设计-关键路径", "E2E 用例设计-交互状态", "E2E 用例设计-异常恢复"]
@@ -24,7 +26,4 @@ nicknames: ["E2E 用例设计-关键路径", "E2E 用例设计-交互状态", "E
 - 不改前端代码；正式运行交给 runner。
 
 ## 常用 gt 命令
-- `gt task start <T> --as goal_e2e_test_designer`
-- 自己用 `npx playwright test --list` 确认用例能被发现，不必记成 gt 回执（实现之前收集失败是预期的）。
-- `gt diff`：确认只改了测试与计划文件。
-- 任务是你自己的测试子任务时：`gt task done <T> --as goal_e2e_test_designer --note "<摘要>"`；packet 只派了"写测试"这一步时，不执行 gt task done，直接回报。
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

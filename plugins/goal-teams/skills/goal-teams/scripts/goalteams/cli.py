@@ -287,6 +287,10 @@ def cmd_goal_accept(ctx: Ctx) -> int:
 
 def cmd_route(ctx: Ctx) -> int:
     args = ctx.args
+    if args.file:
+        if args.size or args.mode or args.release:
+            raise GTError("选择委派仅使用 --file。")
+        return routes.cmd_preview(ctx)
     if args.size == "discussion":
         if args.mode or args.release:
             raise GTError("讨论不指定执行模式或发布阶段。")
@@ -557,15 +561,8 @@ def cmd_task_list(ctx: Ctx) -> int:
 
 
 def cmd_task_packet(ctx: Ctx) -> int:
-    from . import graph_contract
-    state = ctx.goal_required()
-    task = ctx.task(ctx.args.id)
-    member = _check_member(ctx.args.for_) or task.owner
-    text = render.packet(state, task, gt_command(), str(ctx.project.root), member=member)
-    row = graph_contract.readiness(state).get(task.id, {})
-    receipt = None if graph_contract.structural_problems(state) else graph_contract.context_receipt(state, task.id, text)
-    out(ctx, text.rstrip(), {"task": task.id, "member": member, "packet": text, "context_receipt": receipt, **row})
-    return EXIT.ok
+    from . import packets
+    return packets.preview(ctx)
 
 
 # plan
@@ -581,6 +578,10 @@ def cmd_graph_status(ctx: Ctx) -> int:
     result = {"readiness": readiness, "graph": state.plan.get("graph"), "budget": budget, "problems": problems,
               "ready_tasks": graph_contract.ready_tasks(state, readiness), "blocked_closure": graph_contract.blocked_closure(state)}
     lines = ["任务图 r%d：%s" % (state.plan["revision"], "；".join(problems) if problems else "当前冻结绑定通过")]
+    if any(t.delivery_kind for t in state.tasks.values()):
+        from . import delivery
+        result["delivery"] = delivery.summary(state)
+        lines.append(result["delivery"]["text"])
     for key, row in budget["tasks"].items():
         lines.append("%s 剩余：%s（context_tokens每包上限 %s）" % (key, row["remaining"], row["allocated"]["context_tokens"]))
     for key, row in readiness.items():
@@ -665,23 +666,8 @@ def cmd_status(ctx: Ctx) -> int:
 
 
 def cmd_reflect(ctx: Ctx) -> int:
-    args = ctx.args
-    state = ctx.goal_required()
-    actions = args.action or []
-    if len(actions) > 3:
-        raise GTError("每次最多 3 条改进（--action）。")
-    data = {"kind": args.kind, "observation": args.observation, "actions": actions}
-    ctx.append("reflect", data)
-    lines = ["", "## %s · 第 %d 轮 · %s" % (today(), state.round, args.kind), "", "- 观察：%s" % args.observation]
-    if actions:
-        lines.append("- 改进（候选）：")
-        lines.extend("  %d. %s" % (i, a) for i, a in enumerate(actions, 1))
-    else:
-        lines.append("- 改进：无（no_finding）")
-    with open(ctx.project.state / "loop-review.md", "a", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
-    out(ctx, "已记录反思到 .goal-teams/loop-review.md（%d 条改进）。" % len(actions), data)
-    return EXIT.ok
+    from .reflections import record
+    return record(ctx)
 
 
 def cmd_doctor(ctx: Ctx) -> int:
@@ -812,7 +798,7 @@ def cmd_hook_stop(ctx: Ctx) -> int:
 
 
 # parser
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(argv=None) -> argparse.ArgumentParser:
     # SUPPRESS keeps a global flag given before the sub-command from being reset by the sub-parser.
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", default=argparse.SUPPRESS, help="项目根目录（默认自动查找）")
@@ -827,6 +813,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add(name: str, handler: Callable[[Ctx], int], help_text: str, target: Any = sub) -> argparse.ArgumentParser:
         p = target.add_parser(name, help=help_text, description=help_text, parents=[common])
+        if handler in (cmd_tdd_red, cmd_tdd_green, cmd_tdd_confirm, cmd_run, cmd_review, cmd_task_start):
+            p.add_argument("--dispatch", help="原受管委派编号")
         p.set_defaults(handler=handler)
         return p
 
@@ -867,6 +855,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("route", cmd_route, "按事实给出要读的规则、门禁和成员（不需要状态）")
     routing_flags(p)
+    p.add_argument("--file", help="只预览开发入口和候选，不派发")
+    p = add("handoff", routes.cmd_preview, "生成脱敏人工交接摘要，不发送")
+    p.add_argument("--file", required=True)
 
     auth = add("auth", None, "外部写入的一次性授权").add_subparsers(dest="sub", metavar="<sub>")
     p = add("grant", cmd_auth_grant, "记录用户已确认的授权", auth)
@@ -927,6 +918,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("list", cmd_task_list, "列出任务", task)
     p = add("packet", cmd_task_packet, "生成派发给成员的任务包", task)
     p.add_argument("id")
+    p.add_argument("--phase", choices="investigate test impl implement review run audit red green affected".split())
     p.add_argument("--for", dest="for_", metavar="MEMBER", help="任务包写给谁（默认负责人）")
 
     plan = add("plan", None, "计划（依赖图）").add_subparsers(dest="sub", metavar="<sub>")
@@ -1000,7 +992,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--minutes", type=float)
     p.add_argument("--round-minutes", dest="round_minutes", type=float)
     p.add_argument("--check-minutes", dest="check_minutes", type=float)
-    p.add_argument("--host-arg", dest="host_arg", action="append", help="透传给宿主命令的参数（可重复）")
+    p.add_argument("--host-arg", dest="host_arg", action="append", help="仅 codex --color=never 或 claude --no-session-persistence，不可重复")
     p.add_argument("--dry-run", action="store_true")
     p = add("probe", supervisor.cmd_loop_probe, "宿主能力报告：逐项说明 probe_passed / documented / unavailable", loop)
     p.add_argument("--host", choices=("claude", "codex", "fake"), required=True)
@@ -1038,7 +1030,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--members")
     p.add_argument("--next")
     p = add("resume", cmd_resume, "续接包：已解决、试过并放弃、用户决定与约束、当前进度、未决事项、难以重建的细节（只读；--readback 先对账外部操作）")
-    p.add_argument("--max-bytes", type=int, default=12000)
+    p.add_argument("--max-bytes", type=int, default=None)
     p.add_argument("--readback", action="store_true", help="先运行未结外部操作登记的回读命令并记录结论")
     p.add_argument("--timeout", type=float)
 
@@ -1061,9 +1053,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("operation", metavar="OP")
     p.add_argument("--timeout", type=float)
     add("list", operations.cmd_list, "列出外部操作及状态", oper)
+    if argv is None or "dispatch" in argv or "operation" in argv:
+        from . import dispatch_cli
+        dispatch_cli.register(add, oper)
+    else:
+        add("dispatch", None, "登记受管委派、约束与对账")
     p = add("reflect", cmd_reflect, "记录反思（最多 3 条改进）")
     p.add_argument("observation")
     p.add_argument("--action", action="append")
+    for name in ("task", "source", "cause", "rollback"):
+        p.add_argument("--" + name)
+    p.add_argument("--ref", type=int)
+    p.add_argument("--result", choices=("supported", "refuted", "unknown"))
     p.add_argument("--kind", choices=("round", "problem", "stop"), default="problem")
     p = add("check", cmd_check, "只读完成判定（未达成退出码 1）")
     p.add_argument("--release", action="store_true")
@@ -1137,7 +1138,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if "--" in argv:
         index = argv.index("--")
         argv, command = argv[:index], argv[index + 1:]
-    parser = build_parser()
+    parser = build_parser(argv)
     args = parser.parse_args(_rewrite_argv(argv))
     args.cmd = command
     handler = getattr(args, "handler", None)

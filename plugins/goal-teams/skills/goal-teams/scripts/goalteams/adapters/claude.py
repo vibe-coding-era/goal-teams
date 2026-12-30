@@ -1,4 +1,4 @@
-"""Claude Code headless sessions: ``claude -p <prompt> --output-format stream-json --verbose``."""
+"""Claude Code headless entry with controlled JSON options and the complete prompt on stdin."""
 
 from __future__ import annotations
 
@@ -24,7 +24,10 @@ class ClaudeAdapter(HostAdapter):
         }
 
     def command(self, prompt: str) -> List[str]:
-        return ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose", *self.extra_args]
+        return ["claude", "-p", "--output-format", "stream-json", "--verbose", *self.extra_args]
+
+    def stdin_text(self, prompt: str) -> str:
+        return prompt
 
     def collect_usage(self, log_text: str) -> Dict[str, Any]:
         for message in reversed(json_lines(log_text)):

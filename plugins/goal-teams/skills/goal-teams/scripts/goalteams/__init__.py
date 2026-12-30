@@ -3,5 +3,5 @@
 The package is stdlib-only and supports Python 3.9+ on Linux, macOS and Windows.
 """
 
-VERSION = "2.96.0"
-DISPLAY_VERSION = "V2.96"
+VERSION = "2.97.0"
+DISPLAY_VERSION = "V2.97"

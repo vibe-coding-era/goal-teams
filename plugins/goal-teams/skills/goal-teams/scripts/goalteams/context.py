@@ -79,7 +79,10 @@ class Ctx:
         if not receipt:
             control.require_dispatch(self.state(), project=self.project)
 
+        current = None
+
         def checker(events: List[Dict[str, Any]]) -> None:
+            nonlocal current
             current = reduce(events)
             if not receipt:
                 control.require_dispatch(current, project=self.project)
@@ -99,9 +102,20 @@ class Ctx:
             if expect is not None:
                 expect(current)
 
+        def guarded(seq, prev):
+            # Bind the actual command / verdict after its final seq and charge have been prepared.
+            record, commit = prepare(seq, prev) if prepare else (data, None)
+            lease = current.lease or {}
+            if (current.dispatches or current.dispatch_archive or current.dispatch_constraints or lease.get("kind")
+                    or event_type.startswith("dispatch.") or event_type in ("loop.lease", "operation.withdrawn")
+                    or getattr(self.args, "dispatch", None) or record.get("dispatch")):
+                from . import dispatch
+                dispatch.guard(self, current, event_type, record)
+            return record, commit
+
         guard = self.project.time_guard
         try:
-            event = self.project.append(event_type, data, self.actor, prepare, after=self._regenerate_safe,
+            event = self.project.append(event_type, data, self.actor, guarded, after=self._regenerate_safe,
                                         expect=checker)
         finally:
             self.project.time_guard = guard

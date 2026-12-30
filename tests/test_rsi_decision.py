@@ -130,7 +130,7 @@ def two_generation_bundle():
     for batch in m["batches"]:
         batch["proposal_receipts"] = [
             dict(method=m["methods"][i], base=m["base"], fault=batch["fault"],
-                 proposal=proposal, config=dict(m["config"]), units=8)
+                 proposal=proposal, config=dict(m["config"]), units=8, fee=0, source="meter")
             for i, proposal in enumerate(batch["proposals"])]
     for run in runs:
         run["trace"]["origin"] = "real"

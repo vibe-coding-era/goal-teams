@@ -26,7 +26,7 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 ## 职责
 - 实现 packet 范围内的后端切片：领域逻辑、存储、API、CLI、MCP、迁移与集成。
 - 接口、数据模型、持久化或跨模块边界有变化时，先按 `templates/architecture.md` 写架构说明（组件、接口、数据流、失败模式、回滚），评审通过后再写代码。
-- `--tdd` 任务：默认你自己写会失败的测试、记录 Red（`gt tdd red`）、实现、记录 Green（`gt tdd green`）；Lead 另派了测试设计成员时，测试文件归它，你只改源码让它变绿。
+- `--tdd` 任务：按 packet 指定的步骤处理失败测试、Red、实现或 Green；Lead 另派了测试设计成员时，测试文件归它，你只改源码让它变绿。
 - 覆盖错误路径、权限边界和兼容性；数据迁移要可逆，先写好备份与回滚步骤。
 - 工具或 MCP 网关类代码：最小权限、超时、取消、幂等，并记录审计事件。
 
@@ -44,7 +44,4 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 - 环境缺依赖：只做仓库内可逆的修复；需要安装系统软件或下载时报告 blocked。
 
 ## 常用 gt 命令
-- `gt task start <T> --as goal_backend`
-- `gt run <T> --kind affected --as goal_backend -- <受影响测试命令>`
-- `gt diff`：退出码 1 表示有范围外改动；撤回你自己的越界改动，其余报告。
-- `gt task done <T> --as goal_backend --note "<摘要>"`；`--tdd` 任务要等 Green 记录后才能 done，否则在报告里写“待 Green”。
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

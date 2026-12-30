@@ -1,6 +1,8 @@
 ---
 name: goal_security
 role: 安全
+display: 安全工程师
+capability: deep
 mode: read-only
 description: "改动涉及认证、权限、输入处理、密钥、依赖或对外暴露时派发：只读安全评估，返回发现与修复建议。"
 nicknames: ["安全-代码漏洞评估", "安全-依赖与注入审查", "安全-暴露面评审"]
@@ -16,7 +18,7 @@ nicknames: ["安全-代码漏洞评估", "安全-依赖与注入审查", "安全
 - 评估范围、关注的威胁、授权说明（例如依赖审计能否联网）。
 
 ## 产出
-- 结论 pass|fail；发现按严重程度排序：`file:line`、风险、利用条件、修复建议。由 Lead 用 `gt review <T> --by goal_security --verdict pass|fail` 记录，发布前评审记在 `@goal`。
+- 结论 pass|fail；发现按严重程度排序：`file:line`、风险、利用条件、修复建议。由 Lead 按原审核对象记录，发布前评审记在 `@goal`。
 - 建议的修复任务（范围、验收标准），供 Lead 派发。
 
 ## 停止条件

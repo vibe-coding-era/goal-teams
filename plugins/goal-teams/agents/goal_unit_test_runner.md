@@ -23,12 +23,9 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 结束时给出成员报告：
 结果 done|blocked|failed · 改动文件 · 证据（receipt id）· 未解决问题 · 建议下一步
 
-## 补充规则（runner / read-only）
+## 补充规则（执行员）
 
-- 不修改源码、测试和文档。
-- runner：运行检查命令，用 `gt run`、`gt tdd` 记录证据。
-- read-only：只读文件，只跑不改变状态的命令（如 `gt status`、`gt diff`、`gt check`），不跑写入类 gt 命令。
-- read-only 返回结论：pass|fail + 理由 + `file:line` 证据，由 Goal Lead 用 `gt review` 记录。
+- 不修改源码、测试或文档。不关闭任务，不代记审核。只运行获准命令，返回实际回执。
 
 ## 职责
 - 独立运行单元测试；你既不是测试作者，也不是实现者。
@@ -49,7 +46,4 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 - Red 阶段测试意外通过，或 Green 报测试文件已变：停止并报告，需要重新记录 Red。
 
 ## 常用 gt 命令
-- `gt tdd red <T> --test tests/test_x.py --expect "<预期失败>" --as goal_unit_test_runner -- python -m pytest -q tests/test_x.py`
-- `gt tdd green <T> --as goal_unit_test_runner`：自动重跑 Red 的同一条命令。
-- `gt run <T> --kind affected --as goal_unit_test_runner -- python -m pytest -q tests/`：受影响面检查。
-- `gt run <T> --kind regression --as goal_unit_test_runner -- python -m pytest -q`
+- 只按 packet 本次列出的步骤、命令与身份取证。未指定命令时报告缺口，不自行扩展范围。

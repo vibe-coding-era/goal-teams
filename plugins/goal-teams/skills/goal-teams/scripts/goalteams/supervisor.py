@@ -4,7 +4,7 @@ declares the goal achieved — the shared completion contract does that (INV08).
 
 Guarantees in cooperative mode (and nothing beyond them, INV10):
 - one supervisor per goal: a lease with an epoch; a second start returns the running one; a crashed
-  one (pid gone) is taken over with a new epoch and the old epoch can no longer write (fencing);
+  one can only be replaced after checking its claims, writes and external effects;
 - budgets are reserved before a session starts and settled when it ends; a reservation without a
   settlement (crash) is charged at its upper bound and never forgotten;
 - the total deadline is an absolute time stored in the lease; this process measures with a monotonic
@@ -22,7 +22,7 @@ import os
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import checks, control, render, graph_contract
+from . import checks, control, graph_contract, resume_packet
 from .context import Ctx, out
 from .models import CompletionResult
 from .state import State
@@ -45,13 +45,66 @@ def fingerprint(result: CompletionResult, state: Optional[State] = None) -> str:
                      tasks=[(t.id, t.state, t.stale, t.external) for t in state.active_tasks()])
         outcomes = {}
         for r in state.receipts.values():
-            if r.get("id") in state.retired or r.get("type") == "diff" or r.get("invalid"):
+            if r.get("id") in state.retired or r.get("type") == "diff" or r.get("invalid") or r.get("late"):
                 continue
             key = canonical_json([r.get(k) for k in ("task", "type", "kind", "name", "cmd", "cwd")])
             outcomes[key] = [r.get("task_scope_digest") or r.get("impl_digest") or r.get("code_digest"),
                              r.get("outcome"), r.get("passed"), r.get("timed_out")]
         facts["checks"] = outcomes
+        facts["scope"] = state.graph_scope_digests
     return sha256_text(canonical_json(facts))[:16]
+
+
+def _task_attempts(state):
+    """Per-obligation progress, independent of receipt ids, other tasks and display names."""
+    latest = {}
+    for receipt in state.receipts.values():
+        if (receipt.get("id") in state.retired or receipt.get("type") == "diff"
+                or receipt.get("late") or receipt.get("invalid")):
+            continue
+        latest[receipt.get("task")] = receipt
+    attempts = {}
+    for task in state.active_tasks():
+        receipt = latest.get(task.id)
+        if not receipt or task.complete or receipt.get("outcome") == "red_verified":
+            continue
+        # The method may change without resolving the underlying obligation.
+        condition = [task.accept, task.exit, task.scopes, task.forbidden_scope,
+                     state.graph_scope_digests.get(task.id) or receipt.get("task_scope_digest"),
+                     [state.binding_seqs.get(ref[10:]) for ref in task.requirement_refs or []
+                      if ref.startswith("criterion:")]]
+        attempt = [receipt.get(k) for k in ("type", "kind", "cmd", "outcome", "passed", "timed_out")]
+        attempts[task.id] = [sha256_text(canonical_json(v))[:16] for v in (condition, attempt)]
+        attempts[task.id].append(receipt.get("seq") or receipt.get("id"))
+    return attempts
+
+
+def _repeats(values, current):
+    return bool(values and (values[-1] == current or (len(values) >= 3 and current in values)))
+
+
+def _stalled_tasks(state, attempts):
+    stalled = []
+    for key, (condition, current, reference) in attempts.items():
+        previous = []
+        seen = {reference} if reference else set()
+        for step in reversed(state.loop_next):
+            if step.get("round", 0) >= state.round:
+                continue
+            attempt = step.get("attempts", {}).get(key)
+            if not attempt:
+                continue
+            if attempt[0] != condition:
+                break
+            # Another task's work can project the same receipt into several rounds.
+            if len(attempt) > 2 and attempt[2]:
+                if attempt[2] in seen:
+                    continue
+                seen.add(attempt[2])
+            previous.append(attempt[1])
+        if _repeats(previous[::-1], current):
+            stalled.append(key)
+    return stalled
 
 
 def _wait_for_person(state: State, result: CompletionResult) -> bool:
@@ -120,11 +173,19 @@ def decide(state: State, result: CompletionResult, budget: Dict[str, Any], round
     if _wait_for_person(state, result):
         data.update(decision="blocked", reason="；".join(result.reasons[:3]))
         return data
+    attempts = data["attempts"] = _task_attempts(state)
+    stalled = _stalled_tasks(state, attempts)
+    if stalled:
+        data["stalled_tasks"] = stalled
+        rest = [t for t in graph_contract.ready_tasks(state) if t not in stalled]
+        if not rest:
+            data.update(decision="stalled", reason="无进展且已试过当前办法：" + ", ".join(stalled))
+            return data
+        independent = rest
     history = [d.get("fingerprint") for d in state.loop_next if d.get("round", 0) < state.round]
     fp = data["fingerprint"]
-    if history and (history[-1] == fp or
-                    (len(history) >= 3 and history[-2] == fp and history[-3] == history[-1])):
-        data.update(decision="stalled", reason="检查结果与缺口连续相同或两态反复")
+    if _repeats(history, fp) and (not stalled or state.loop_next[-1].get("stalled_tasks") == stalled):
+        data.update(decision="stalled", reason="检查结果与缺口重复，须有实质变化再恢复")
         return data
     if independent:
         data.update(ready_tasks=independent, blocked_closure=graph_contract.blocked_closure(state))
@@ -159,7 +220,7 @@ def cmd_loop_next(ctx: Ctx) -> int:
 def consumed(state: State) -> Dict[str, Any]:
     """Rounds and minutes already used by this goal: settled rounds plus unsettled reservations charged at
     their upper bound (a crashed session is never counted as free)."""
-    rounds = len(state.loop_rounds)
+    rounds = sum(not r.get("unsent") for r in state.loop_rounds)
     # a round that hit its timeout used its whole reservation (charged_minutes); others their duration
     minutes = sum(float(r["charged_minutes"]) if r.get("charged_minutes") is not None else (r.get("duration_ms") or 0) / 60000.0
                   for r in state.loop_rounds)
@@ -169,23 +230,34 @@ def consumed(state: State) -> Dict[str, Any]:
     return {"rounds": rounds, "minutes": round(minutes, 3), "unsettled": len(pending)}
 
 
+def _batch_leases(state):
+    for lease in [state.lease, *reversed(state.lease_history)]:
+        if lease and lease.get("kind") not in ("session", "persistent") and lease.get("mode") != "session":
+            yield lease
+
+
 def _changed_limits(state: State, lease) -> set:
     if not lease or (state.control or {}).get("seq", 0) <= lease.get("seq", 0):
         return set()
     previous = lease.get("operator_budget") or control.DEFAULT_BUDGET
-    return {k for k, v in control.budget_of(state).items() if previous.get(k) != v}
+    changed = {k for k, v in control.budget_of(state).items() if previous.get(k) != v}
+    return changed.union(state.control.get("changed_limits", []))
 
 
 def _deadline(state: State, budget: Dict[str, Any]) -> Tuple[Optional[str], float]:
     """``(absolute deadline ISO, remaining minutes)``: the first lease fixes the deadline and later runs inherit
     it; only an operator budget change (gt control set) after the last lease sets a new one."""
-    last = state.lease or (state.lease_history[-1] if state.lease_history else None)
+    last = next(_batch_leases(state), None)
     revised = "minutes" in _changed_limits(state, last)
-    for lease in ([] if revised else [state.lease] + list(reversed(state.lease_history))):
+    for lease in (() if revised else _batch_leases(state)):
         if lease and lease.get("deadline_at"):
             deadline = lease["deadline_at"]
-            remaining = (_parse(deadline) - _parse(now_iso())).total_seconds() / 60.0
-            return deadline, min(remaining, float(budget["minutes"]) - consumed(state)["minutes"])
+            now = _parse(now_iso())
+            left = float(budget["minutes"]) - consumed(state)["minutes"]
+            if float(budget["minutes"]) < float((lease.get("budget") or {}).get("minutes", budget["minutes"])):
+                tightened = now + _dt.timedelta(minutes=max(left, 0))
+                deadline = min(deadline, tightened.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            return deadline, min((_parse(deadline) - now).total_seconds() / 60.0, left)
     total = float(budget.get("minutes") or 0)
     remaining = total - consumed(state)["minutes"]
     now = _parse(now_iso())
@@ -197,6 +269,10 @@ def _deadline(state: State, budget: Dict[str, Any]) -> Tuple[Optional[str], floa
 
 def _parse(text: str) -> _dt.datetime:
     return _dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+class _NotSent(GTError):
+    """Only raised by the runner's pre-spawn check, never inferred from a host failure."""
 
 
 class Deadline:
@@ -239,12 +315,17 @@ def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str,
     # Compare the original admission snapshot, even when graph preparation refreshed the context.
     current = state.lease
     if current and current.get("status") == "active":
+        if current.get("kind") in ("session", "persistent") or current.get("mode") == "session":
+            raise GTError("已有普通宿主推进，换手前请先释放。", code=EXIT.blocked)
+        if state.running or consumed(state)["unsettled"] or _unsettled_operations(state):
+            raise GTError("旧写入或外部效果未核清，不能抢占租约。", code=EXIT.blocked)
         alive = pid_alive(int(current.get("pid") or 0))
         if alive is not False:
             raise GTError("已有监督器在运行：epoch %s，pid %s，宿主 %s，开始于 %s。第二个监督器不启动。" % (
                 current.get("epoch"), current.get("pid"), current.get("host"), current.get("ts")), code=EXIT.blocked)
     epoch = int((current or {}).get("epoch") or 0) + 1
-    data = {"epoch": epoch, "pid": os.getpid(), "host": host, "budget": budget, "deadline_at": deadline_at,
+    data = {"epoch": epoch, "pid": os.getpid(), "kind": "batch", "host": host, "budget": budget,
+            "goal_seq": state.goal_seq, "workspace": str(ctx.project.work_tree.resolve()), "deadline_at": deadline_at,
             "operator_budget": control.budget_of(state), "project_id": binding["GT_LOOP_PROJECT"],
             "takeover_from": (current or {}).get("epoch") if current and current.get("status") == "active" else None}
 
@@ -252,7 +333,8 @@ def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str,
         lease = now.lease
         if binding != control.project_binding(ctx.project) or now.control != state.control:
             raise GTError("项目或控制面已变更，请重新核对预算。", code=EXIT.conflict)
-        if lease != current or consumed(now) != consumed(state):
+        if (lease != current or consumed(now) != consumed(state) or now.running != state.running
+                or now.operations != state.operations or now.goal_seq != state.goal_seq):
             raise GTError("另一个监督器刚刚取得了租约（epoch %s）。" % (lease or {}).get("epoch"), code=EXIT.conflict)
 
     ctx.append("loop.lease", data, expect=expect)
@@ -275,14 +357,21 @@ def cmd_loop_run(ctx: Ctx) -> int:
         raise GTError("宿主 %s 不可用：%s" % (args.host, report["items"]["command_available"]["evidence"]), code=EXIT.blocked)
     budget = control.budget_of(state)
     # the budget a previous run of this goal used stays in force unless the operator changed it since
-    last_lease = state.lease or (state.lease_history[-1] if state.lease_history else None)
+    last_lease = next(_batch_leases(state), None)
     if last_lease and last_lease.get("budget"):
         changed = _changed_limits(state, last_lease)
         budget.update({k: v for k, v in last_lease["budget"].items() if k not in changed})
+    max_minutes = (_dt.datetime.max - _parse(now_iso())).total_seconds() / 60
     for key, value in (("rounds", args.rounds), ("minutes", args.minutes), ("round_minutes", args.round_minutes),
                        ("check_minutes", args.check_minutes)):
+        # Check inherited caps before comparison too. NaN and infinity must not bypass min().
+        for limit in ([budget[key]] if value is None else [budget[key], value]):
+            if (type(limit) not in (int, float) or limit <= 0
+                    or (key == "rounds" and type(limit) is not int)
+                    or (key != "rounds" and not limit < max_minutes)):
+                raise GTError("批处理预算必须为可表示的正有限值。")
         if value is not None:
-            budget[key] = value
+            budget[key] = min(value, budget[key]) if last_lease or state.control.get("budget") else value
     used = consumed(state)
     started = time.monotonic()
     deadline_at, remaining = _deadline(state, budget)
@@ -293,11 +382,28 @@ def cmd_loop_run(ctx: Ctx) -> int:
         lines.append("dry run：不取租约、不启动会话。")
         out(ctx, "\n".join(lines), {"budget": budget, "consumed": used, "deadline_at": deadline_at, "capabilities": report})
         return EXIT.ok
+    if state.lease and state.lease.get("status") == "active" and (
+            state.lease.get("kind") in ("session", "persistent") or state.lease.get("mode") == "session"):
+        raise GTError("已有普通宿主推进，换手前请先释放。", code=EXIT.blocked)
     if state.active_tasks():
         # A real supervisor execution has the same graph admission as run/task start/packet.
         state = graph_contract.ensure_frozen(ctx)
-    if state.control != admission.control or state.lease != last_lease or consumed(state) != used:
+    if state.control != admission.control or state.lease != admission.lease or consumed(state) != used:
         raise GTError("监督器预算快照已过期。", code=EXIT.conflict)
+    # A repeated read of an unchanged wait must not manufacture new leases or rounds.
+    prior = state.lease or {}
+    if (prior.get("status") == "ended" and prior.get("outcome") in ("blocked", "stalled")
+            and prior.get("ended_seq") == state.last_seq and prior.get("budget") == budget and remaining > 0):
+        result = checks.judge(ctx.project, state)
+        last = state.loop_next[-1] if state.loop_next else {}
+        stalled = last.get("decision") == "stalled" and last.get("fingerprint") == fingerprint(result, state)
+        waiting = _wait_for_person(state, result) or result.status == "blocked" and not _independent_work(state, result)
+        if stalled or waiting:
+            decision = "stalled" if stalled else "blocked"
+            detail = last["reason"] if stalled else "；".join(result.reasons[:3])
+            out(ctx, "等待新依据：%s" % detail, {"outcome": decision, "detail": detail, "epoch": prior["epoch"],
+                 "rounds_used": used["rounds"], "budget": budget, "capabilities": report})
+            return EXIT.unverified
     lease = take_lease(ctx, args.host, budget, deadline_at, admission, binding)
     epoch = lease["epoch"]
     clock = Deadline(deadline_at, remaining, started)
@@ -328,17 +434,56 @@ def cmd_loop_run(ctx: Ctx) -> int:
             if rounds_used >= int(budget["rounds"]):
                 outcome, detail = "budget_exhausted", "已用 %d 轮，预算 %d 轮" % (rounds_used, int(budget["rounds"]))
                 break
+            if used["unsettled"]:
+                outcome, detail = "blocked", "旧批处理预留尚未核清，不能重复提交。"
+                break
             if result.status == "blocked" and not _independent_work(state, result):
                 outcome, detail = "blocked", "；".join(result.reasons[:3])
                 break
+            if state.control != admission.control:
+                raise GTError("控制面已变，请按新预算续接。", code=EXIT.blocked)
+            last = state.loop_next[-1] if state.loop_next else {}
+            if last.get("decision") == "stalled" and last.get("fingerprint") == fingerprint(result, state):
+                outcome, detail = "stalled", last["reason"]
+                break
             round_no = state.round
             round_minutes = clock.limit(float(budget["round_minutes"]) * 60) / 60
-            ctx.append("loop.reserve", {"epoch": epoch, "round": round_no, "kind": "session", "minutes": round_minutes},
-                       expect=expect_lease(epoch))
-            prompt = SUBSESSION_HEADER + render.resume(state, ctx.project, result, 12000)["text"]
+            prompt, inputs = resume_packet.make(state, ctx.project, result, SUBSESSION_HEADER,
+                                                rounds_used, adapter.launch_spec(), _task_attempts(state))
+
+            def check_send(current):
+                expect_lease(epoch)(current)
+                if (state.last_seq != current.last_seq or binding != control.project_binding(ctx.project)
+                        or current.running or current.goal_seq != state.goal_seq):
+                    raise GTError("续接依据已变化，须重新核验。", code=EXIT.blocked)
+
+            reserve = ctx.append("loop.reserve", {"epoch": epoch, "round": round_no, "kind": "session",
+                                                  "minutes": round_minutes, **inputs}, expect=check_send)
             log_path = ctx.project.evidence_dir / ("loop-e%d-r%d.log" % (epoch, round_no))
-            expect_lease(epoch)(ctx.state(refresh=True))
-            launch = adapter.launch(prompt, ctx.project.work_tree, log_path, clock.limit(round_minutes * 60), env)
+
+            def before_launch():
+                # The runner calls this after resolving the executable and immediately before Popen.
+                try:
+                    current = ctx.state(refresh=True)
+                    expect_lease(epoch)(current)
+                    if (current.last_seq != reserve["seq"] or current.graph_code_digest != state.graph_code_digest
+                            or binding != control.project_binding(ctx.project) or adapter.launch_spec() != inputs["launch"]
+                            or inputs.get("deadline_at") and now_iso() >= inputs["deadline_at"]):
+                        raise GTError("预留后约束、输入或宿主发生变化，未发送。", code=EXIT.blocked)
+                    return clock.limit()
+                except GTError as exc:
+                    raise _NotSent(exc.message, exc.code) from exc
+
+            from .runner import BoundedTimeout
+            timeout = BoundedTimeout(round_minutes * 60, before_launch)
+            try:
+                before_launch()
+                launch = adapter.launch(prompt, ctx.project.work_tree, log_path, timeout, env)
+            except _NotSent:
+                # A failed last-mile guard is the one case in which non-transmission is provable.
+                ctx.append("loop.round", {"epoch": epoch, "round": round_no, "host": args.host,
+                                         "unsent": True, "charged_minutes": 0.0}, expect=expect_lease(epoch))
+                raise
             ctx.append("loop.round", {"epoch": epoch, "round": round_no, "host": args.host, "exit_code": launch.exit_code,
                                       "timed_out": launch.timed_out, "duration_ms": launch.duration_ms,
                                       "charged_minutes": max(round_minutes if launch.timed_out else 0.0,

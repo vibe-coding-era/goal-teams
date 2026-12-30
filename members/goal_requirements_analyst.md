@@ -1,6 +1,8 @@
 ---
 name: goal_requirements_analyst
 role: 需求分析
+display: 需求分析师
+capability: general
 mode: write
 description: "目标、用户、范围或验收标准还不清楚时派发：澄清真实需求，产出需求卡与可观察的验收标准。"
 nicknames: ["需求分析-目标澄清", "需求分析-用户故事", "需求分析-边界梳理"]
@@ -25,7 +27,4 @@ nicknames: ["需求分析-目标澄清", "需求分析-用户故事", "需求分
 - 不写 PRD（packet 指派除外），不改实现代码。
 
 ## 常用 gt 命令
-- `gt goal --show`：读目标与完成标准。
-- `gt task start <T> --as goal_requirements_analyst`
-- `gt diff`：确认只改了需求卡。
-- `gt task done <T> --as goal_requirements_analyst --note "<摘要>"`
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

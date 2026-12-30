@@ -139,6 +139,9 @@ def compile_state(state: Any) -> Dict[str, Any]:
                           "budget_source": "explicit" if isinstance(task.budget, dict) else "finite_policy_default",
                           "exit_source": "explicit" if task.exit_condition else ("aggregate_review_default" if aggregate else "kind_default"),
                           "exit_condition": copy.deepcopy(condition)}
+    if any(t.delivery_kind for t in active.values()):
+        from . import delivery
+        delivery.validate(active, tasks)
     pending = {key: set(row["dependencies"]) for key, row in tasks.items()}
     layers, order = [], []
     while pending:
@@ -290,8 +293,23 @@ def _exit_problems(state: Any, task: Any, dependency: bool, lookup: Any) -> List
     return problems
 
 
+def mandatory(state, task):
+    if task.delivery_kind or task.parent and state.tasks.get(task.parent) and state.tasks[task.parent].delivery_kind:
+        return True
+    if any(row["task"] == task.id and row["state"] != "unsent" for row in state.dispatches.values()):
+        return True
+    for key in ("@goal", task.id):
+        for rule in state.dispatch_constraints.get(key, {}).get("constraints", []):
+            if (not rule.get("preference") or rule.get("requires_actual") or rule.get("exclusive")
+                    or rule.get("require_member")):
+                return True
+    return False
+
+
 def completion_problems(state: Any) -> List[str]:
     problems = structural_problems(state)
+    problems.extend("必需交付项已取消：" + t.id for t in state.tasks.values()
+                    if not t.active and mandatory(state, t))
     if problems or not state.active_tasks():
         return problems
     lookup = _exit_query(state)
@@ -464,6 +482,22 @@ def readiness(state: Any) -> Dict[str, Dict[str, Any]]:
                     issues.append("尚无合法前次执行，不能以复验代替首次执行。")
             actions[action] = issues
         done = reasons + gaps
+        if state.dispatch_constraints:
+            from . import dispatch
+            done.extend(dispatch.work_problems(state, key))
+        if task.delivery_kind or (task.parent and getattr(state.tasks.get(task.parent), "delivery_kind", None)):
+            from . import delivery
+            if not common:
+                done.extend(delivery.gaps(state, task))
+            if task.delivery_kind:
+                for step in ("implementation", "revalidation"):
+                    actions[step].append("聚合项只作验收，不执行命令。")
+        if state.running and (state.dispatches or state.dispatch_constraints or task.delivery_kind
+                              or any(r.get("kind") != "lint" for r in state.running.values())):
+            for issues in actions.values():
+                issues.append("已有命令在当前工作区运行，请先核清。")
+            if any(r.get("task") == key for r in state.running.values()):
+                done.append("当前任务命令尚未结算。")
         commands = tuple(actions)
         if pending:
             probe = release_probe(state, task)

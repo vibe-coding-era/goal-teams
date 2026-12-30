@@ -1,6 +1,8 @@
 ---
 name: goal_refactor
 role: 重构
+display: 重构顾问
+capability: general
 mode: read-only
 description: "代码或文档结构需要整理、去重、解耦时派发：只读评估，提出行为不变的重构方案与回滚方式。"
 nicknames: ["重构-工程结构评估", "重构-代码等价性审查", "重构-文档结构优化"]

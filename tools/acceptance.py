@@ -3,6 +3,7 @@
 
   python3 tools/acceptance.py            # validate: 36 items, known statuses, every named test exists
   python3 tools/acceptance.py --run      # also run the named tests and settle each item's actual result
+  python3 tools/acceptance.py --run --jobs 4  # use four independent worker processes
   python3 tools/acceptance.py --table    # print the matrix as a Markdown table
 
 A claimed ``passed`` or ``partial`` item must name at least one test; ``--run`` reports the actual
@@ -13,6 +14,7 @@ retired risk stays in the file as ``not_required`` with a reason.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import sys
@@ -33,11 +35,13 @@ def load() -> Dict[str, Any]:
 def resolve(ref: str) -> Tuple[Any, str]:
     """``module.Class.test_method`` -> (TestCase class, method name); raises when it does not exist."""
     module_name, class_name, method = ref.rsplit(".", 2)
-    sys.path.insert(0, str(ROOT))
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
     module = __import__("tests." + module_name, fromlist=[class_name])
     cls = getattr(module, class_name)
-    if not hasattr(cls, method):
-        raise AttributeError("%s has no %s" % (class_name, method))
+    if (not isinstance(cls, type) or not issubclass(cls, unittest.TestCase)
+            or method not in unittest.defaultTestLoader.getTestCaseNames(cls)):
+        raise AttributeError("%s.%s is not a discoverable unittest" % (class_name, method))
     return cls, method
 
 
@@ -68,21 +72,29 @@ def validate(data: Dict[str, Any]) -> List[str]:
     return problems
 
 
-def run_tests(refs: List[str]) -> Dict[str, str]:
-    """Run each referenced test once; ``{ref: "passed" | "failed" | "skipped"}``."""
-    results: Dict[str, str] = {}
-    for ref in refs:
+def _run_one(ref: str) -> str:
+    stream = io.StringIO()
+    # The CLI owns stdout, including when imported tests print diagnostics.
+    with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
         cls, method = resolve(ref)
         suite = unittest.TestSuite([cls(method)])
-        stream = io.StringIO()
         result = unittest.TextTestRunner(stream=stream, verbosity=0).run(suite)
-        if not result.wasSuccessful():
-            results[ref] = "failed"
-        elif result.skipped:
-            results[ref] = "skipped"
-        else:
-            results[ref] = "passed"
-    return results
+    if not result.wasSuccessful() or result.expectedFailures:
+        return "failed"
+    if result.skipped:
+        return "skipped"
+    return "passed" if result.testsRun == 1 else "failed"
+
+
+def run_tests(refs: List[str], jobs: int = 1) -> Dict[str, str]:
+    """Run each referenced test once. Only opted-in workers share a process pool."""
+    unique = list(dict.fromkeys(refs))
+    if jobs == 1 or not unique:
+        return {ref: _run_one(ref) for ref in unique}
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=min(jobs, len(unique)), mp_context=multiprocessing.get_context("spawn")) as pool:
+        return dict(zip(unique, pool.map(_run_one, unique)))
 
 
 def settle(item: Dict[str, Any], results: Dict[str, str]) -> str:
@@ -117,7 +129,12 @@ def main(argv=None) -> int:
     parser.add_argument("--run", action="store_true", help="run every named test and settle the actual status")
     parser.add_argument("--table", action="store_true", help="print the matrix as Markdown")
     parser.add_argument("--json", action="store_true", help="print the settled matrix as JSON")
+    parser.add_argument("--jobs", type=int, default=1, help="number of test processes for --run (default: 1)")
     args = parser.parse_args(argv)
+    if args.jobs < 1 or (sys.platform == "win32" and args.jobs > 61):
+        parser.error("--jobs must be positive (at most 61 on Windows)")
+    if args.jobs != 1 and not args.run:
+        parser.error("--jobs requires --run")
     try:
         data = load()
         problems = validate(data)
@@ -132,7 +149,9 @@ def main(argv=None) -> int:
 
     items = data["items"]
     refs = sorted({ref for item in items for ref in item.get("tests") or []})
-    results = run_tests(refs) if args.run else {}
+    results = {}
+    if args.run:
+        results = run_tests(refs) if args.jobs == 1 else run_tests(refs, args.jobs)
     rows = [dict(item, actual=settle(item, results)) for item in items]
     mismatch = [row["id"] for row in rows if args.run and
                 (row["actual"] == "failed" or

@@ -88,6 +88,8 @@ def _record_command(ctx: Ctx, event_type: str,
                 raise GTError("原发布意图或构建资产已变化，请重新对账。", code=EXIT.conflict)
         else:
             operations.require_settled(current)
+        if current.running and (kind != "lint" or any(r.get("kind") != "lint" for r in current.running.values())):
+            raise GTError("同一工作区尚有命令在途。", code=EXIT.blocked)
         if task is not None:
             checks.annotate(ctx.project, current)
             # Concurrent runs can consume the first attempt. Admit and debit the same
@@ -98,8 +100,19 @@ def _record_command(ctx: Ctx, event_type: str,
                     or checks.spec_digest(current.tasks[task.id]) != spec_at_start):
                 raise GTError("命令准入时任务图或规格发生变化。", code=EXIT.conflict)
             admission["action"] = action
-            packet = render.packet(current, current.tasks[task.id], "gt", str(ctx.project.root))
-            admission["context"] = graph_contract.context_receipt(current, task.id, packet)
+            if task.parent and current.tasks[task.parent].delivery_kind:
+                from . import delivery
+                identity["delivery_stamp"] = delivery.stamp(current, task)
+                from .util import matches_any
+                if any(matches_any(path, t.scopes) for path in list(outputs) + list(extra_artifacts)
+                       for t in current.active_tasks()):
+                    raise GTError("不得把交付范围内的文件排除于证据快照。")
+            assigned = current.dispatches.get(getattr(ctx.args, "dispatch", None))
+            if assigned:
+                admission["context"] = assigned["context"]
+            else:
+                packet = render.packet(current, current.tasks[task.id], "gt", str(ctx.project.root))
+                admission["context"] = graph_contract.context_receipt(current, task.id, packet)
         admission["state"] = current
 
     def prepare_started(seq, prev):
@@ -117,7 +130,12 @@ def _record_command(ctx: Ctx, event_type: str,
     head = gitinfo.head(work) if gitinfo.is_repo(work) else None
     before = gitinfo.tree_ids(work)
     # Admission and filesystem collection can consume a significant part of the budget.
-    result = runner.execute(argv, cwd, pending, limit(timeout))
+    if state.dispatches or state.dispatch_constraints or started["data"].get("dispatch") or (state.lease or {}).get("kind"):
+        from . import dispatch
+        result = runner.execute(argv, cwd, pending, limit(timeout),
+                                before_launch=lambda: dispatch.before_run(ctx, state, started))
+    else:
+        result = runner.execute(argv, cwd, pending, limit(timeout))
     declared = list(extra_artifacts) + list(outputs)
     changed = checks.undeclared_changes(ctx.project, state, before[0], gitinfo.tree_ids(work)[0], declared)
     facts = checks.receipt_facts(ctx.project, state, task, exclude, declared, before)
@@ -172,7 +190,8 @@ def _record_command(ctx: Ctx, event_type: str,
         return data, lambda: os.replace(pending, final)
 
     try:
-        ctx.append(event_type, None, prepare, expect=expect, completed_run=True)
+        event = ctx.append(event_type, None, prepare, expect=expect, completed_run=True)
+        holder.update(event["data"])
     finally:
         if pending.exists() and not ctx.project.journal_path.exists():
             pending.unlink()
@@ -184,7 +203,7 @@ def _record_command(ctx: Ctx, event_type: str,
         why = {"goal_closed": "目标已在命令运行期间结束", "spec_changed": "任务规格（验收、验证人、依赖、范围）在命令运行期间变化",
                "task_gone": "任务在命令运行期间被取消", "criterion_changed": "标准已变更",
                "lease_changed": "租约已变更", "already_settled": "命令中断已结算",
-               "project_changed": "项目标识已改变", "goal_replaced": "目标已替换"}[holder["late"]]
+               "project_changed": "项目标识已改变", "goal_replaced": "目标已替换"}.get(holder["late"], "派发或指令已变")
         print("gt: ⚠ %s：这条记录（%s）已保存，但不计入当前验收（late=%s）。需要的话在当前规格上重跑。" % (
             why, holder["id"], holder["late"]), file=sys.stderr)
     if changed:
@@ -459,6 +478,10 @@ def _run(ctx: Ctx, state: State, task_id: Optional[str], kind: str, name: Option
 
     def build(result: Dict[str, Any], facts: Dict[str, Any]) -> Dict[str, Any]:
         data = dict(facts, task=task_id, kind=kind, name=name, passed=result["exit_code"] == 0, **(extra or {}))
+        if kind == "business" and task and task.parent and state.tasks[task.parent].delivery_kind and data["passed"]:
+            from . import delivery
+            data.update(delivery.proof(state, task, name, result, ctx.project.work_tree,
+                                       set(state.generated()).union(outs, declared)))
         if last_build is not None:  # a readback vouches for exactly the assets that were built
             data["build"] = last_build["id"]
             data["assets_digest"] = checks.asset_set_digest(last_build)
@@ -542,7 +565,7 @@ def cmd_run(ctx: Ctx) -> int:
             args.task, args.kind))
     receipt, result = _run(ctx, state, task_id, args.kind, args.name, args.cmd, args.timeout,
                            Path.cwd().resolve(), args.artifact or [], args.output or [])
-    lines = []
+    lines = [receipt["delivery_error"]] if receipt.get("delivery_error") else []
     for item in receipt.get("artifacts") or []:
         lines.append("产物 %s · %d 字节 · sha256 %s" % (item["path"], item["size"], item["sha256"]))
     for path in receipt.get("missing_artifacts") or []:
@@ -714,7 +737,7 @@ def _needs_independent(state: State, task_ref: str) -> bool:
 
 
 def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note: Optional[str],
-                  self_review: bool) -> Dict[str, Any]:
+                  self_review: bool, dispatch_id=None) -> Dict[str, Any]:
     state = ctx.active_goal_required()
     by = _check_member(by)
     if not by:
@@ -734,7 +757,17 @@ def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note
         source = checks.Live(ctx.project, state).source()
         data = {"task": "@goal", "by": by, "verdict": verdict, "note": note, "self": bool(self_review),
                 "assurance": assurance, "binds": {"source_digest": source, "tree": ctx.project.tree_label()}}
-        ctx.append("review", data, expect=ctx.expect_same_goal(ctx.goal_id()))
+        if dispatch_id:
+            data["dispatch"] = dispatch_id
+        guarded = checks.managed(state)
+        if guarded:
+            data["binds"]["audit"] = checks.audit_basis(state, gitinfo.head(ctx.project.work_tree))
+        def verify_goal(current):
+            ctx.expect_same_goal(ctx.goal_id())(current)
+            if guarded and (checks.Live(ctx.project, current).source() != source
+                            or checks.audit_basis(current, gitinfo.head(ctx.project.work_tree)) != data["binds"]["audit"]):
+                raise GTError("审计期间目标或证据发生变化。", code=EXIT.conflict)
+        ctx.append("review", data, expect=verify_goal)
         return data
     task = ctx.task(task_ref)
     if task.state == "cancelled":
@@ -751,11 +784,25 @@ def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note
     binds = checks.review_binding(ctx.project, state, task)
     data = {"task": task.id, "by": by, "verdict": verdict, "note": note, "self": bool(self_review),
             "assurance": assurance, "binds": binds}
+    if dispatch_id:
+        data["dispatch"] = dispatch_id
     states = ("done", "accepted") if verdict == "pass" else ()
     def check_review(current):
         ctx.expect_task(task.id, ctx.goal_id(), states)(current)
         if checks.review_binding(ctx.project, current, current.tasks[task.id]) != binds:
             raise GTError("评审期间任务或证据变化。", code=EXIT.conflict)
+        if verdict == "pass" and (task.delivery_kind or task.parent and current.tasks[task.parent].delivery_kind):
+            from . import delivery, graph_contract
+            if self_review or not (note or "").strip():
+                raise GTError("交付项必须由独立验证人提供复核说明。")
+            signed_by = current.dispatches.get(dispatch_id, {}).get("instance")
+            if signed_by and any(row.get("instance") == signed_by and row["writing"]
+                                 and row["task"] in current.tasks and current.tasks[row["task"]].parent == task.id
+                                 for row in current.dispatches.values()):
+                raise GTError("子项实现或执行者不得签收聚合项。")
+            checks.annotate(ctx.project, current)
+            graph_contract.require_ready(current, task.id, "done")
+            binds["delivery"] = delivery.binding(current, current.tasks[task.id])
     ctx.append("review", data, expect=check_review)
     return data
 
@@ -763,7 +810,7 @@ def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note
 def cmd_review(ctx: Ctx) -> int:
     args = ctx.args
     if args.file:
-        if args.task or args.by or args.verdict:
+        if args.task or args.by or args.verdict or args.dispatch:
             raise GTError("--file 与单条评审参数不能同时使用。")
         try:
             items = json.loads(Path(args.file).read_text(encoding="utf-8"))
@@ -779,7 +826,7 @@ def cmd_review(ctx: Ctx) -> int:
         failed = 0
         for item in items:
             data = record_review(ctx, str(item.get("task") or ""), item.get("by"), str(item.get("verdict") or ""),
-                                 item.get("note"), bool(item.get("self")))
+                                 item.get("note"), bool(item.get("self")), item.get("dispatch"))
             results.append(data)
             failed += data["verdict"] != "pass"
         lines = ["%s 评审：%s（%s，assurance=%s）" % (d["task"], d["verdict"], d["by"], d["assurance"]) for d in results]
@@ -788,7 +835,7 @@ def cmd_review(ctx: Ctx) -> int:
     if not args.task or not args.by or not args.verdict:
         raise GTError("缺少参数。", hint="gt review <任务|@goal> --by <评审人> --verdict pass|fail [--note ...]，或 gt review --file reviews.json")
     ensure_direct_state(ctx, None if args.task == "@goal" else args.task, title="评审")
-    data = record_review(ctx, args.task, args.by, args.verdict, args.note, bool(args.self_))
+    data = record_review(ctx, args.task, args.by, args.verdict, args.note, bool(args.self_), args.dispatch)
     if args.task == "@goal":
         out(ctx, "目标评审已记录：%s %s（assurance=%s；绑定当前源码，源码再变化需重新评审）" % (
             data["by"], data["verdict"], data["assurance"]), data)

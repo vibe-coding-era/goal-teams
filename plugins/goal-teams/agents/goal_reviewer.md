@@ -23,12 +23,10 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 结束时给出成员报告：
 结果 done|blocked|failed · 改动文件 · 证据（receipt id）· 未解决问题 · 建议下一步
 
-## 补充规则（runner / read-only）
+## 补充规则（只读评审）
 
-- 不修改源码、测试和文档。
-- runner：运行检查命令，用 `gt run`、`gt tdd` 记录证据。
-- read-only：只读文件，只跑不改变状态的命令（如 `gt status`、`gt diff`、`gt check`），不跑写入类 gt 命令。
-- read-only 返回结论：pass|fail + 理由 + `file:line` 证据，由 Goal Lead 用 `gt review` 记录。
+- 不修改源码、测试或文档，不执行写账命令。仅查询必要事实，如 `gt status`、`gt diff`、`gt check`。
+- 返回 pass|fail、理由和 `file:line` 证据，交 Goal Lead 记录。
 
 ## 职责
 - 只评审 packet 指定的任务和文件；不评审自己参与过的产出。
@@ -42,7 +40,7 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 
 ## 产出
 - 结论 pass|fail；发现按严重程度排序，每条附 `file:line`、问题和建议。
-- 结论由 Lead 用 `gt review <T> --by goal_reviewer --verdict pass|fail` 记录。
+- 结论由 Lead 按原审核对象记录。
 
 ## 停止条件
 - 证据不足以判断：结论 fail，写明缺哪项证据。

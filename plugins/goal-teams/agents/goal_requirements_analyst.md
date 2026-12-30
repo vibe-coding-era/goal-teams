@@ -43,7 +43,4 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 - 不写 PRD（packet 指派除外），不改实现代码。
 
 ## 常用 gt 命令
-- `gt goal --show`：读目标与完成标准。
-- `gt task start <T> --as goal_requirements_analyst`
-- `gt diff`：确认只改了需求卡。
-- `gt task done <T> --as goal_requirements_analyst --note "<摘要>"`
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

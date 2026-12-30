@@ -11,6 +11,7 @@ never drift from what gt actually prints.
 from __future__ import annotations
 
 import argparse
+import re
 import json
 import os
 import shutil
@@ -188,6 +189,9 @@ def render(outputs: Dict[str, str]) -> Dict[str, str]:
             files[name if not name.endswith(".txt") else title + ".md"] = (
                 note + "```text\n" + text.rstrip("\n") + "\n```\n" if name.endswith(".txt") else note + text.rstrip("\n") + "\n")
         else:
+            if name == "loop-review.md":
+                # The repair marker hashes this run's event chain, including ephemeral project ids.
+                text = re.sub(r"(?m)^<!-- gt-reflect [0-9]+ [0-9a-f]{64} -->\n", "", text)
             files["state/" + name] = text
     return files
 
