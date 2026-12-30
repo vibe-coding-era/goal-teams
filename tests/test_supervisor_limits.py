@@ -32,7 +32,16 @@ class Limits(unittest.TestCase):
         return json.loads(proc.stdout)
 
     def test_limit_applies_to_each_repair(self):
-        r = self.prepare(["import time;time.sleep(2)", "open('.goal-teams/late','w').close()"])
+        # Keep the short simulated clock boundary below independent of process startup.
+        # The real worker must start and time out even on a busy Windows runner.
+        probe = """from pathlib import Path
+import time
+started = Path('.goal-teams/repair-started')
+if not started.exists():
+    started.touch()
+    time.sleep(30)
+"""
+        r = self.prepare([probe, "open('.goal-teams/late','w').close()"])
         # A fast host can finish settling a timed-out check before the next wall-clock tick.
         from goalteams.util import GTError
         stamp = "2026-10-18T08:00:00Z"
@@ -45,7 +54,8 @@ class Limits(unittest.TestCase):
             with patch.object(supervisor.time, "monotonic", return_value=100.08 + first + 0.03):
                 with self.assertRaisesRegex(GTError, "timed_out"):
                     clock.limit(10)
-        result = self.execute("--minutes", "0.02", "--round-minutes", "1")
+        result = self.execute("--minutes", "0.2", "--round-minutes", "1")
+        self.assertTrue((r.path / ".goal-teams/repair-started").is_file(), "first check did not start")
         self.assertFalse((r.path / ".goal-teams/late").exists(), "second command started after deadline")
         self.assertEqual(result["outcome"], "timed_out")
         self.assertFalse(any(e["type"] == "goal.finished" for e in r.events()))
