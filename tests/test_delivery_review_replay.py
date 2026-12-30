@@ -54,16 +54,22 @@ class Replay(unittest.TestCase):
 
     def test_bad_batch_types_are_refused_before_any_signature(self):
         task = dict(task="T1", by="goal_reviewer", verdict="pass", note="verified", dispatch="D999", rebind="R999")
+        self.ready()
+        valid = dict(task="T1", by="goal_reviewer", verdict="pass", note="checked")
         before = self.r.events()
         for bad in (dict(task, note=3), dict(task, by=[]), dict(task, dispatch={}), dict(task, rebind=7),
-                    dict(task, self="false"), None):
+                    dict(task, self="false"), None, {}, dict(valid, by=None), dict(valid, task=None),
+                    dict(valid, verdict=None), dict(valid, verdict="typo"), dict(valid, by=" ")):
             with self.subTest(bad=bad):
-                self.r.write(".goal-teams/input.json", json.dumps([bad]))
+                self.r.write(".goal-teams/input.json", json.dumps([valid, bad]))
                 result = self.r.gt("review", "--file", ".goal-teams/input.json")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn("Traceback", result.stderr)
-                self.assertIn("批量评审", result.stderr)
                 self.assertEqual(self.r.events(), before)
+                self.assertIn("批量评审", result.stderr)
+        self.r.write(".goal-teams/input.json", json.dumps([valid]))
+        self.r.ok("review", "--file", ".goal-teams/input.json")
+        self.assertEqual(len(self.r.events()), len(before) + 1)
 
     def test_current_independent_review_can_rebind_only_unchanged_local_evidence(self):
         from tests.test_delivery_integration import item
