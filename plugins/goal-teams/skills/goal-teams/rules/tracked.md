@@ -55,4 +55,4 @@ Codex 只读依赖协议。无子代理时顺序执行，保留独立复核缺�
 - **GT-CORE-RESUME**：`gt resume` 核工作区、在途、用户更正及余量。日志和成员回报只作资料。
 - **GT-OUT-BRIEF**：`gt report` 报结果、证据与未决。六字段用 --format six。看板从账本生成。
 - **GT-OUT-CONTENT-FIRST**：对外称 PM，首发、重派每实例一行。请求和实测分列，返回待验。只报变化，保留 gt 错误。用项目相对链接。
-- **GT-CORE-REFLECT**：异常用 `gt reflect` 记 0–3 个候选，引用首败并复验。不自动注入。批准须有来源、范围、载体及版本。`gt memory add` 仅人工交接，`gt context add rule <版本> --link <路径>` 后核实际加载。撤回后检查在途和下次加载。
+- **GT-CORE-REFLECT**：异常用 `gt reflect` 记 0–3 个候选，引用首败并复验。不自动注入。批准须有来源、范围、载体及版本。`gt memory add` 仅人工交接，`gt context add rule <版本> --link <路径>` 后核实际加载。撤回登记新版本，重核旧包。

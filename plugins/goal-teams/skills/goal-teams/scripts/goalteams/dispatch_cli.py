@@ -229,7 +229,7 @@ def _admit(ctx, state, request, facts, ident):
             charge = graph_contract.command_action(state, task, "tdd.red" if phase == "red" else "run")
             graph_contract.require_ready(state, task, charge)
             if phase in ("green", "implement", "affected"):
-                d._steps(state, {"task": task, "id": ident, "actions": actions}, phase)
+                d._steps(ctx.project, state, {"task": task, "id": ident, "actions": actions}, phase)
             commands = sum(a in ("red", "green", "affected", "run") for a in actions)
             left = graph_budget.status(state)["tasks"][task]["remaining"]
             require(left["work_units"] >= commands and left["revalidations"] >= commands - int(charge == "implementation"),

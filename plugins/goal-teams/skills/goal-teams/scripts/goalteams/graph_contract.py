@@ -231,23 +231,73 @@ def release_evidence(state: Any, receipt: Dict[str, Any]) -> bool:
     return all(superseded(op) for op in releases if op.get("state") == "failed")
 
 
+def can_rebind(state, task, review, history, scope):
+    """A reviewer must name the original check. No implicit transfer across graphs."""
+    ref = review.get("rebind")
+    if (not ref or not scope or task.tdd or task.parent or task.delivery_kind
+            or task.release_stage != "prepublish" or state.plan["graph"]["tasks"][task.id]["dependencies"]):
+        return False
+    from . import dispatch
+    receipt = state.receipts.get(ref) or {}
+    current = review["binds"]
+    if (current.get("graph_digest") != state.plan["graph"]["sha256"] or not current.get("scope_files")
+            or receipt.get("graph_digest") in (None, current["graph_digest"]) or ref not in current["receipts"]
+            or receipt.get("kind") != "affected" or receipt.get("task") != task.id or receipt.get("dispatch")
+            or ref in state.retired or receipt.get("manual") or receipt.get("late") or not receipt.get("passed")
+            or receipt.get("task_scope_digest") != scope or receipt.get("started", 0) <= dispatch._rule_revision(state)):
+        return False
+    binding = state.dispatches.get(review.get("dispatch")) or {}
+    for prior in reversed(history):
+        row = state.dispatches.get(prior.get("dispatch")) or {}
+        binds = prior.get("binds") or {}
+        if (prior.get("assurance") != "correlated_reviewer" or row.get("state") != "signed"
+                or row.get("disputed") or not dispatch.valid_upstream(state, row)
+                or any(row.get(k) != binding.get(k) for k in ("criteria", "control", "revision"))
+                or any(binds.get(k) != current.get(k)
+                       for k in ("spec_digest", "scope_digest", "artifacts_digest", "receipts"))):
+            return False
+        if binds.get("graph_digest") == receipt["graph_digest"]:
+            return True
+    return False
+
+
+def _green_matches(state, task, green):
+    if green.get("outcome") != "green_ok":
+        return False
+    red = state.receipts.get(green.get("red")) or {}
+    if (red.get("task") != task.id or red.get("outcome") != "red_verified" or red.get("late")
+            or red.get("id") in state.retired or red.get("test_digest") != green.get("test_digest")):
+        return False
+    if red.get("graph_digest") == green.get("graph_digest"):
+        return True
+    from . import checks, dispatch
+    start = state.run_starts.get(red.get("started")) or {}
+    return (start.get("spec_digest") == checks.spec_digest(task) and bool(red.get("test_digest"))
+            and red.get("started", 0) > dispatch._rule_revision(state))
+
+
 def _exit_problems(state: Any, task: Any, dependency: bool, lookup: Any) -> List[str]:
     if not task.complete:
         return []
     graph = state.plan["graph"]
     required = graph["tasks"][task.id]["exit_condition"]["required_receipt_types"]
-    receipts = [r for r in state.receipts.values() if r.get("task") == task.id and not r.get("late")
-                and r.get("graph_digest") == graph["sha256"] and r.get("id") not in state.retired]
     current_code = getattr(state, "graph_code_digest", None)
     current_scope = getattr(state, "graph_scope_digests", {}).get(task.id)
+    review = task.reviews[-1] if task.reviews else {}
+    rebound = review.get("rebind") if can_rebind(state, task, review, task.reviews[:-1], current_scope) else None
+    receipts = [r for r in state.receipts.values() if r.get("task") == task.id and not r.get("late")
+                and r.get("id") not in state.retired
+                and (r.get("graph_digest") == graph["sha256"] or r.get("id") == rebound)]
     def current(receipt):
+        if receipt.get("id") == rebound:
+            return True
         if dependency and task.scopes and current_scope and receipt.get("task_scope_digest"):
             return receipt["task_scope_digest"] == current_scope
         return bool(current_code and receipt.get("code_digest") == current_code)
     good = [r for r in receipts if not r.get("manual") and current(r)
             and release_evidence(state, r) and (r.get("passed") is True or r.get("outcome") == "green_ok")]
     checks = {"evidence": bool(good), "affected": any(r.get("kind") == "affected" for r in good),
-              "tdd": any(r.get("outcome") == "green_ok" for r in good) and any(r.get("outcome") == "red_verified" for r in receipts),
+              "tdd": any(_green_matches(state, task, r) for r in good),
               "review": bool(task.reviews and task.reviews[-1].get("verdict") == "pass"
                              and (task.reviews[-1].get("binds") or {}).get("graph_digest") == graph["sha256"])}
     problems = ["任务 %s 的退出条件缺少当前 %s 回执。" % (task.id, kind) for kind in required if not checks[kind]]

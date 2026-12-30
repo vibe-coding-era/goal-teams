@@ -970,13 +970,14 @@ def build_parser(argv=None) -> argparse.ArgumentParser:
     p.add_argument("pattern")
     p.add_argument("--reason", required=True)
 
-    p = add("review", cmd_review, "记录评审结论（评审人≠负责人）；--file 批量")
+    p = add("review", cmd_review, "记录独立评审或自评")
+    p.add_argument("--rebind", metavar="ID", help="独审重绑原局部检查回执")
     p.add_argument("task", nargs="?", help="任务 ID，或 @goal 表示目标级审计")
     p.add_argument("--by")
     p.add_argument("--verdict", choices=("pass", "fail"))
     p.add_argument("--note")
     p.add_argument("--self", dest="self_", action="store_true")
-    p.add_argument("--file", help='JSON：[{"task": "T1", "by": "goal_reviewer", "verdict": "pass", "note": "..."}]')
+    p.add_argument("--file", help='批量评审 JSON')
 
     loop = add("loop", None, "轮次与监督器").add_subparsers(dest="sub", metavar="<sub>")
     p = add("decide", cmd_loop_decide, "手动结束本轮：continue|replan|stop（达成请用 gt finish）", loop)

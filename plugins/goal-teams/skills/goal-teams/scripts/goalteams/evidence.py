@@ -369,6 +369,13 @@ def _green(ctx: Ctx, state: State, task: Task, timeout: Optional[float]) -> Tupl
     red = state.latest_red(task.id)
     if red is None:
         raise GTError("%s 还没有成立的 Red。" % task.id, hint="先 gt tdd red %s --test <文件> -- <命令>" % task.id)
+    start = state.run_starts.get(red.get("started")) or {}
+    if start.get("spec_digest") and start["spec_digest"] != checks.spec_digest(task):
+        raise GTError("原 Red 对应的任务规格已变，请重新执行 Red。")
+    if red.get("started") and state.open_red(task.id):
+        from . import dispatch
+        if red["started"] <= dispatch._rule_revision(state):
+            raise GTError("Red 后项目规则已变更，需复验。")
     run_dir = _run_dir(ctx, red)
     paths = [f["path"] for f in red.get("test_files", [])]
     test_digest, test_files = gitinfo.files_digest(ctx.project.work_tree, paths)
@@ -743,8 +750,11 @@ def _needs_independent(state: State, task_ref: str) -> bool:
 
 
 def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note: Optional[str],
-                  self_review: bool, dispatch_id=None) -> Dict[str, Any]:
+                  self_review: bool, dispatch_id=None, rebind=None) -> Dict[str, Any]:
     state = ctx.active_goal_required()
+    if rebind is not None and (not isinstance(rebind, str) or not rebind or task_ref == "@goal"
+                               or not dispatch_id or self_review or verdict != "pass" or not (note or "").strip()):
+        raise GTError("重绑需要受管任务独审通过，注明核实依据和原回执。")
     by = _check_member(by)
     if by and by.lower() in ("pm", "@lead", "lead"):
         by = "lead"
@@ -794,11 +804,18 @@ def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note
             "assurance": assurance, "binds": binds}
     if dispatch_id:
         data["dispatch"] = dispatch_id
+    if rebind:
+        data["rebind"] = rebind
     states = ("done", "accepted") if verdict == "pass" else ()
     def check_review(current):
         ctx.expect_task(task.id, ctx.goal_id(), states)(current)
         if checks.review_binding(ctx.project, current, current.tasks[task.id]) != binds:
             raise GTError("评审期间任务或证据变化。", code=EXIT.conflict)
+        if rebind:
+            from . import graph_contract
+            scope = checks.Live(ctx.project, current).task_scope_digest(task)
+            if not graph_contract.can_rebind(current, task, data, current.tasks[task.id].reviews, scope):
+                raise GTError("无法重绑该回执，请重新运行当前任务检查。")
         if verdict == "pass" and (task.delivery_kind or task.parent and current.tasks[task.parent].delivery_kind):
             from . import delivery, graph_contract
             if self_review or not (note or "").strip():
@@ -818,7 +835,7 @@ def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note
 def cmd_review(ctx: Ctx) -> int:
     args = ctx.args
     if args.file:
-        if args.task or args.by or args.verdict or args.dispatch:
+        if args.task or args.by or args.verdict or args.dispatch or args.rebind is not None:
             raise GTError("--file 与单条评审参数不能同时使用。")
         try:
             items = json.loads(Path(args.file).read_text(encoding="utf-8"))
@@ -834,7 +851,7 @@ def cmd_review(ctx: Ctx) -> int:
         failed = 0
         for item in items:
             data = record_review(ctx, str(item.get("task") or ""), item.get("by"), str(item.get("verdict") or ""),
-                                 item.get("note"), bool(item.get("self")), item.get("dispatch"))
+                                 item.get("note"), bool(item.get("self")), item.get("dispatch"), item.get("rebind"))
             results.append(data)
             failed += data["verdict"] != "pass"
         lines = ["%s 评审：%s（%s，assurance=%s）" % (d["task"], d["verdict"], d["by"], d["assurance"]) for d in results]
@@ -843,7 +860,7 @@ def cmd_review(ctx: Ctx) -> int:
     if not args.task or not args.by or not args.verdict:
         raise GTError("缺少参数。", hint="gt review <任务|@goal> --by <评审人> --verdict pass|fail [--note ...]，或 gt review --file reviews.json")
     ensure_direct_state(ctx, None if args.task == "@goal" else args.task, title="评审")
-    data = record_review(ctx, args.task, args.by, args.verdict, args.note, bool(args.self_), args.dispatch)
+    data = record_review(ctx, args.task, args.by, args.verdict, args.note, bool(args.self_), args.dispatch, args.rebind)
     if args.task == "@goal":
         out(ctx, "目标评审已记录：%s %s（assurance=%s；绑定当前源码，源码再变化需重新评审）" % (
             data["by"], data["verdict"], data["assurance"]), data)

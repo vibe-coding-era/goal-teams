@@ -52,6 +52,74 @@ class Replay(unittest.TestCase):
         self.r.ok("task", "done", "T1")
         self.r.ok("rerun")
 
+    def test_current_independent_review_can_rebind_only_unchanged_local_evidence(self):
+        from tests.test_delivery_integration import item
+        from goalteams import checks, graph_contract
+
+        def apply(*rows):
+            self.r.write(".goal-teams/changes.json", json.dumps({"tasks": rows}))
+            self.r.ok("plan", "apply", ".goal-teams/changes.json")
+
+        def missing():
+            state = checks.annotate(self.ctx().project, reduce(self.r.events()))
+            task = state.tasks["T1"]
+            return graph_contract._exit_problems(state, task, False, None) if task.complete else ["stale"]
+
+        def rebind(row, ref, allowed=True):
+            before = self.r.events()
+            result = self.r.gt("review", "T1", "--by", row["member"], "--verdict", "pass", "--note",
+                               "checked local inputs", "--dispatch", row["id"], "--rebind", ref)
+            self.assertEqual(result.returncode == 0, allowed, result.stderr)
+            if not allowed:
+                self.assertEqual(before, self.r.events())
+                self.assertTrue(missing())
+
+        apply(item("T1", ["src/calc.py", "tests/test_calc.py"]), item("C", ["README.md"]))
+        self.ready()
+        first = self.returned("first", "first-reviewer")
+        self.sign(first)
+        receipt = self.r.events()[-1]["data"]["binds"]["receipts"][0]
+        self.assertFalse(missing())
+        self.r.write("README.md", "unrelated")
+        apply(dict(id="C", accept="updated documentation"))
+        self.assertTrue(missing(), "the old graph cannot approve this graph")
+        self.sign(self.returned("implicit", "second-reviewer"))
+        self.assertTrue(missing(), "a signature alone must not reuse prior receipts")
+        current = self.returned("recheck", "third-reviewer")
+        rebind(current, "R999", False)
+        rebind(current, receipt)
+        self.assertFalse(missing(), "fresh review bound the same local check")
+        apply(dict(id="C", accept="another change to C"))
+        rebind(self.returned("again", "fourth-reviewer"), receipt)
+        self.assertFalse(missing(), "a second unrelated replan retains the original check")
+        apply(dict(id="T1", accept="different result"))
+        rebind(self.returned("changed", "last-reviewer"), receipt, False)
+
+    def test_rule_rollback_prevents_rebinding_old_local_check(self):
+        from tests.test_delivery_integration import item
+        r = self.r
+        r.write(".goal-teams/two.json", json.dumps({"tasks": [
+            item("T1", ["src/calc.py", "tests/test_calc.py"]), item("C", ["README.md"])]}))
+        r.ok("plan", "apply", ".goal-teams/two.json")
+        r.write("README.md", "v1")
+        r.ok("context", "add", "rule", "v1", "--link", "README.md")
+        r.ok("run", "T1", "--kind", "affected", "--", sys.executable, "-c",
+             "from pathlib import Path; assert Path('README.md').read_text() == 'v1'")
+        r.ok("task", "done", "T1")
+        self.sign(self.returned("before", "first-reviewer"))
+        receipt = r.events()[-1]["data"]["binds"]["receipts"][0]
+        r.write("README.md", "v0")
+        r.ok("context", "add", "rule", "v0", "--link", "README.md")
+        r.write(".goal-teams/next.json", '{"tasks":[{"id":"C","accept":"revised"}]}')
+        r.ok("plan", "apply", ".goal-teams/next.json")
+        row = self.returned("after", "next-reviewer")
+        before = r.events()
+        result = r.gt("review", "T1", "--by", row["member"], "--verdict", "pass", "--note",
+                      "old check", "--dispatch", row["id"], "--rebind", receipt)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("重绑", result.stderr)
+        self.assertEqual(r.events(), before)
+
     def test_roles_and_models_cannot_create_a_new_identity(self):
         self.returned("write", "author", "implement")
         self.ready()

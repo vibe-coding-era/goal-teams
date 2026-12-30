@@ -6,7 +6,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from tests.test_gt import Repo, medium_goal
+from tests.test_gt import FIXED, TEST_NEW, UNITTEST, Repo, medium_goal
 from goalteams import dispatch, dispatch_cli, evidence, operations
 from goalteams.context import Ctx
 from goalteams.state import reduce
@@ -34,6 +34,104 @@ class Managed(unittest.TestCase):
     def record(self, row, kind, instance="instance-A", trusted=False, **fields):
         return dispatch_cli.record(self.ctx(), row["id"], {"payload_sha256": row["payload_sha256"],
                                    "kind": kind, "instance": instance, **fields}, verified=trusted)
+
+    def verified_red(self, strict=False):
+        self.repo.ok("task", "edit", "T1", "--tdd", "on")
+        if strict:
+            self.repo.write(".goal-teams/spec.json", '{"tasks":[{"id":"T1","exit_condition":'
+                            '{"required_receipt_types":["tdd","review"],"on_budget_exhaustion":"blocked"}}]}')
+            self.repo.ok("plan", "apply", ".goal-teams/spec.json")
+        else:
+            self.repo.ok("plan", "apply")
+        self.repo.write("tests/test_calc.py", TEST_NEW)
+        row = self.start("before", actions=["red"])
+        self.record(row, "accepted")
+        self.repo.ok("tdd", "red", "T1", "--test", "tests/test_calc.py", "--expect", "AssertionError",
+                     "--as", "goal_backend", "--dispatch", row["id"], "--", *UNITTEST)
+        self.record(row, "returned")
+        red = self.state().open_red("T1")
+        self.assertEqual(red["outcome"], "red_verified")
+        return red
+
+    def test_red_cannot_authorize_a_narrowed_task(self):
+        self.verified_red()
+        self.repo.write(".goal-teams/revise.json", '{"tasks":[{"id":"T1","scopes":["src/calc.py"]}]}')
+        self.repo.ok("plan", "apply", ".goal-teams/revise.json")
+        before = self.repo.events()
+        with self.assertRaisesRegex(GTError, "Red"):
+            self.start("new", actions=["implement", "green"])
+        self.assertEqual(before, self.repo.events())
+
+    def test_pm_green_cannot_bypass_a_narrowed_task(self):
+        self.verified_red()
+        self.repo.write(".goal-teams/revise.json", '{"tasks":[{"id":"T1","scopes":["src/calc.py"]}]}')
+        self.repo.ok("plan", "apply", ".goal-teams/revise.json")
+        self.repo.write("src/calc.py", FIXED)
+        before = self.repo.events()
+        result = self.repo.gt("tdd", "green", "T1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Red", result.stderr)
+        self.assertEqual(before, self.repo.events())
+
+    def test_changed_test_blocks_new_dispatch_and_previously_accepted_green(self):
+        self.verified_red()
+        self.repo.write("tests/test_calc.py", TEST_NEW + "# revised test\n")
+        before = self.repo.events()
+        with self.assertRaisesRegex(GTError, "Red"):
+            self.start("changed", actions=["green"])
+        self.assertEqual(before, self.repo.events())
+        self.repo.write("tests/test_calc.py", TEST_NEW)
+        row = self.start("fresh", actions=["green"])
+        self.record(row, "accepted")
+        self.repo.write("tests/test_calc.py", TEST_NEW + "# revised again\n")
+        before = self.repo.events()
+        failed = self.repo.gt("tdd", "green", "T1", "--as", "goal_backend", "--dispatch", row["id"])
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Red", failed.stderr)
+        self.assertEqual(before, self.repo.events(), "stale Green must not start or consume budget")
+
+    def test_red_is_rechecked_after_green_command_resolution(self):
+        import contextlib
+        import io
+        from goalteams import cli, runner
+        self.verified_red()
+        row = self.start("green", actions=["green"])
+        self.record(row, "accepted")
+        self.repo.write("src/calc.py", FIXED)
+        resolve = runner._resolve
+
+        def revise(argv):
+            self.repo.write("tests/test_calc.py", TEST_NEW + "# revised before launch\n")
+            return resolve(argv)
+
+        with patch.object(runner, "_resolve", revise), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["--root", str(self.repo.path), "tdd", "green", "T1", "--as", "goal_backend",
+                             "--dispatch", row["id"]])
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.state().latest_green("T1")["exit_code"], 126)
+        self.assertFalse(self.state().running)
+
+    def test_unchanged_red_remains_usable_after_unrelated_replan(self):
+        red = self.verified_red(strict=True)
+        self.repo.ok("task", "add", "other", "separate", "--owner", "goal_docs", "--kind", "doc",
+                     "--validator", "goal_reviewer", "--scope", "README.md", "--accept", "readable", "--exit", "review")
+        self.repo.ok("plan", "apply")
+        row = self.start("new", actions=["implement", "green"])
+        self.assertNotEqual(row["graph_digest"], red["graph_digest"])
+        self.record(row, "accepted")
+        self.repo.write("src/calc.py", FIXED)
+        self.repo.ok("tdd", "green", "T1", "--as", "goal_backend", "--dispatch", row["id"])
+        green = self.state().latest_green("T1")
+        self.assertEqual((green["outcome"], green["red"], green["test_digest"]),
+                         ("green_ok", red["id"], red["test_digest"]))
+        self.record(row, "returned")
+        self.repo.ok("task", "done", "T1")
+        self.repo.ok("review", "T1", "--by", "goal_reviewer", "--verdict", "pass")
+        from goalteams import checks, graph_contract
+        current = checks.annotate(self.ctx().project, self.state())
+        self.assertTrue(current.tasks["T1"].complete)
+        self.assertFalse(graph_contract._exit_problems(current, current.tasks["T1"], False, None))
 
     def test_one_claim_on_concurrent_retries(self):
         with ThreadPoolExecutor(max_workers=10) as pool:
@@ -341,6 +439,58 @@ class Managed(unittest.TestCase):
         self.ctx().project.append("loop.reserve", {"epoch": 1, "round": 1}, "lead")
         with self.assertRaises(GTError):
             self.session("claim")
+
+    def test_loaded_rule_rollback_blocks_pending_send_and_receipt(self):
+        path = "rules/date.json"  # outside the task scope
+        self.repo.write(path, '{"version": 1}')
+        self.repo.ok("context", "add", "rule", "date-v1", "--link", path)
+        sent = []
+        first = self.start("first", "goal_reviewer", ["investigate"])
+        waiting = self.start("waiting", "goal_reviewer", ["investigate"])
+        dispatch_cli.submit(self.ctx(), first, lambda row, _: sent.append(row["id"]))
+        self.repo.write(path, '{"version": 0}')
+        self.repo.ok("context", "add", "rule", "date-v0", "--link", path)
+        with self.assertRaises(GTError):
+            self.record(first, "accepted")
+        with self.assertRaises(GTError):
+            dispatch_cli.submit(self.ctx(), waiting, lambda row, _: sent.append(row["id"]))
+        self.assertEqual(sent, [first["id"]])
+        fresh = self.start("fresh", "goal_reviewer", ["investigate"])
+        dispatch_cli.submit(self.ctx(), fresh, lambda row, _: sent.append(row["id"]))
+        self.assertEqual(sent, [first["id"], fresh["id"]])
+
+    def test_rule_revision_ignores_duplicate_versions_and_unrelated_context(self):
+        def stamps():
+            return [dispatch._review_stamp(self.ctx(), self.state(), task) for task in ("T1", "@goal")]
+
+        original = stamps()
+        self.repo.ok("context", "add", "knowledge", "date-v1")
+        self.repo.ok("context", "add", "tool", "clock")
+        self.assertEqual(stamps(), original)
+        self.repo.ok("context", "add", "rule", "date-v1", "--link", "README.md")
+        v1 = stamps()
+        self.assertTrue(all(a != b for a, b in zip(original, v1)))
+        self.repo.ok("context", "add", "rule", "other-v1", "--link", "src/calc.py")
+        before = stamps()
+        row = self.start()
+        self.repo.ok("context", "add", "rule", "date-v1", "--link", "README.md")
+        self.repo.ok("context", "add", "tool", "other")
+        self.assertEqual(stamps(), before)
+        self.record(row, "accepted")
+        self.repo.ok("context", "add", "rule", "date-v0", "--link", "README.md")
+        self.repo.ok("context", "add", "rule", "date-v1", "--link", "README.md")
+        self.assertTrue(all(a != b for a, b in zip(stamps(), before)))
+        with self.assertRaises(GTError):
+            dispatch.bind(self.ctx(), self.state(), row["id"], "T1", "implement")
+
+    def test_accepted_writer_rechecks_rule_before_action(self):
+        self.repo.ok("context", "add", "rule", "date-v1", "--link", "README.md")
+        row = self.start()
+        self.record(row, "accepted")
+        dispatch.bind(self.ctx(), self.state(), row["id"], "T1", "implement")
+        self.repo.ok("context", "add", "rule", "date-v0", "--link", "README.md")
+        with self.assertRaises(GTError):
+            dispatch.bind(self.ctx(), self.state(), row["id"], "T1", "implement")
 
     def test_claim_cannot_be_submitted_after_candidate_changes(self):
         row = self.start()

@@ -105,10 +105,26 @@ def _graph(state):
     return (state.plan.get("graph") or {}).get("sha256")
 
 
+def _rule_revision(state):
+    """Latest effective version change in this goal. Re-registering a link is idempotent."""
+    versions, revision = {}, 0
+    for item in state.context:
+        if item.get("kind") != "rule":
+            continue
+        link, version = item.get("link"), item["label"]
+        if versions.get(link) != version:
+            versions[link] = version
+            revision = item["seq"]  # A → B → A must still fence claims issued under the first A.
+    return revision
+
+
 def _review_stamp(ctx, state, task):
     """Exclude observations and the signature itself. Include dependencies and the reviewed evidence."""
+    revision = _rule_revision(state)
+    rules = {"rule_revision": revision} if revision else {}
     if task == GOAL:
         return graph_budget.digest({
+            **rules,
             "source": checks.Live(ctx.project, state).source(), "head": gitinfo.head(ctx.project.work_tree),
             "criteria": state.goal.get("criteria"), "bindings": state.binding_seqs,
             "accept": state.acceptances, "receipts": list(state.receipts), "retired": state.retired,
@@ -117,6 +133,7 @@ def _review_stamp(ctx, state, task):
     task_obj = state.tasks[task]
     deps = state.plan["graph"]["tasks"][task]["dependencies"]
     return graph_budget.digest({
+        **rules,
         "binding": checks.review_binding(ctx.project, state, task_obj),
         "prior": [r["seq"] for r in task_obj.reviews],
         "upstream": [[dep, checks.review_binding(ctx.project, state, state.tasks[dep]),
@@ -157,6 +174,9 @@ def _current(ctx, state, d):
         require(now_iso() < d["deadline_at"], "派发已到期。")
     if d["actions"][0] in SIGN or d["state"] in ("claimed", "sending", "submitted"):
         require(d["snapshot"] == _review_stamp(ctx, state, task), "原审查快照已变化，需重新委派。")
+    else:
+        # An accepted writer may change its own files, but still needs the current rules.
+        require(_rule_revision(state) < d["seq"], "已登记规则版本变化，需重新委派。")
 
 
 def _facts(d, records):
@@ -444,13 +464,25 @@ def _holds(state, writing=False, resources=(), ignore=None, immutable_snapshot=N
                 "写入或共享资源被 %s 占用，须先核清。" % d["id"])
 
 
-def _steps(state, d, phase):
+def _require_red(project, state, task):
+    """Bind Red to this task and its actual tests, not unrelated plan revisions."""
+    if not state.tasks[task].tdd:
+        return
+    red = state.open_red(task)
+    require(red and red["outcome"] == "red_verified", "实现或 Green 缺少已验证的 Red。")
+    start = state.run_starts.get(red.get("started"), {})
+    require(start.get("task") == task and start.get("spec_digest") == checks.spec_digest(state.tasks[task]),
+            "Red 与当前任务规格不符，请重新执行 Red。")
+    require(red["started"] > _rule_revision(state), "Red 后项目规则已变更，需复验。")
+    require(not checks.test_files_changed(project, red), "测试文件已变化，请重新执行 Red。")
+
+
+def _steps(project, state, d, phase):
     actions = d["actions"]
     task = d["task"]
     require(phase in actions, "动作未被派发。")
-    if phase in ("green", "implement") and state.tasks[task].tdd:
-        red = state.open_red(task)
-        require(red and red["outcome"] == "red_verified", "实现或 Green 缺少已验证的 Red。")
+    if phase in ("green", "implement"):
+        _require_red(project, state, task)
     if phase == "affected" and state.tasks[task].tdd:
         require(state.latest_green(task) and not state.open_red(task), "受影响面检查须在 Green 之后。")
     require(not any(r.get("dispatch") == d["id"] for r in state.running.values()), "原动作尚在执行。")
@@ -467,7 +499,7 @@ def bind(ctx, state, dispatch_id, task_id, phase, member=None):
     d = state.dispatches.get(dispatch_id)
     require(d and task_id == d["task"] and (member is None or member == d["member"]), "角色或任务不匹配。")
     _current(ctx, state, d)
-    _steps(state, d, phase)
+    _steps(ctx.project, state, d, phase)
     require(_submitted(d), "缺少配置提交凭证。")
     if phase in SIGN:
         require(d["state"] == "returned", "应先登记原实例已返回。")
@@ -501,6 +533,8 @@ def before_run(ctx, previous, started):
         require(row and row["state"] in ("accepted", "running") and row["instance"] == data["instance"]
                 and row["member"] == ctx.actor, "派发实例已失效。")
         _current(ctx, latest, row)
+        if _phase(data) == "green":
+            _require_red(ctx.project, latest, task)
     else:
         control.require_holder(ctx, latest)
         require(revision(latest, task) == revision(previous, task) and _epoch(latest) == _epoch(previous),
