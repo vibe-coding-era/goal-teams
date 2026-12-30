@@ -294,7 +294,7 @@ def cmd_route(ctx: Ctx) -> int:
     if args.size == "discussion":
         if args.mode or args.release:
             raise GTError("讨论不指定执行模式或发布阶段。")
-        out(ctx, "讨论只需 SKILL.md，无需建账。", routes.discussion())
+        out(ctx, "讨论只需 SKILL.md，无需建账。", routes.discussion(SKILL_DIR))
         return EXIT.ok
     goal = None
     if not (args.mode or args.size):
@@ -305,14 +305,12 @@ def cmd_route(ctx: Ctx) -> int:
     facts = routes.describe(spec["mode"], spec["risk"], spec["domains"], spec["impact"], spec["phase"],
                             spec["user_requirements"], ctx.config if ctx.project.exists() else None)
     rules = ["SKILL.md"] + list(facts.get("rules", []))
-    total = 0
+    sizes = routes.rule_sizes(SKILL_DIR, facts["mode"], rules)
+    total = sum(sizes.values())
     lines = ["路由：%s · 风险 %s · 领域 %s · 影响 %s · 阶段 %s" % (
         facts.get("mode"), facts.get("risk"), ", ".join(facts.get("domains") or []), facts.get("impact"), facts.get("phase"))]
     lines.append("需要读取：")
-    for rel in rules:
-        path = SKILL_DIR / rel
-        size = path.stat().st_size if path.is_file() else 0
-        total += size
+    for rel, size in sizes.items():
         lines.append("  - %s（%d 字节）" % (rel, size))
     lines.append("  合计 %d 字节" % total)
     lines.append("门禁：")

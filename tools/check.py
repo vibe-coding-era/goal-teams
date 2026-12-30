@@ -176,6 +176,9 @@ def check_budgets() -> Result:
     from goalteams import routes
     problems, notes = [], []
     sizes = {}
+    if (routes.FILE_BUDGETS != FILE_BUDGETS or
+            routes.BASE_BYTES != dict(ROUTE_BYTE_BUDGETS, discussion=FILE_BUDGETS["SKILL.md"])):
+        problems.append("installed route limits differ from the release budgets")
     for rel, budget in FILE_BUDGETS.items():
         path = SKILL / rel
         if not path.is_file():

@@ -47,6 +47,26 @@ class Managed(unittest.TestCase):
         with self.assertRaises(GTError):
             self.start()
 
+    def test_readers_cannot_write_exempt_events(self):
+        row = self.start("read", "goal_reviewer", ["investigate"])
+        self.record(row, "accepted")
+        before = self.repo.events()
+        for command in (["report"], ["reflect", "new idea"], ["propose", "--kind", "budget", "--text", "more"]):
+            with self.subTest(command=command):
+                result = self.repo.gt(*command, "--as", "goal_reviewer")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(before, self.repo.events())
+        self.repo.ok("reflect", "operator records the review")
+
+    def test_required_investigation_can_start_before_its_own_evidence(self):
+        dispatch_cli.amend(self.ctx(), dict(task="T1", reason="must inspect", constraints=[
+            dict(action="investigate", member="goal_reviewer", require_member=True)]))
+        self.assertTrue(dispatch.work_problems(self.state(), "T1"))
+        row = self.start("investigate", "goal_reviewer", ["investigate"])
+        self.assertTrue(dispatch.work_problems(self.state(), "T1"))
+        self.record(row, "returned")
+        self.assertFalse(dispatch.work_problems(self.state(), "T1"))
+
     def test_read_only_and_write_occupancy(self):
         row = self.start(resources=["db"])
         self.record(row, "accepted")

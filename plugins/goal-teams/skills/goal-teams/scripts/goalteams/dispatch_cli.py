@@ -218,7 +218,7 @@ def _admit(ctx, state, request, facts, ident):
     else:
         item = state.tasks[task]
         if not writing:
-            graph_contract.require_ready(state, task, "done")
+            graph_contract.require_ready(state, task, "done" if review else "investigate")
             if review:
                 require(item.state in ("done", "accepted") and item.owner != choice["member"]
                         and (not item.validator or item.validator == choice["member"]), "审核对象或身份不合格。")

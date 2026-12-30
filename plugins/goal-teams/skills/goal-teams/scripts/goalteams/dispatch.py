@@ -532,6 +532,14 @@ def _time_guard(ctx, state, task, deadline=None):
 
 def guard(ctx, state, kind, data):
     """Called only inside the ledger transaction after a real command/receipt has been built."""
+    if (state.dispatches or state.dispatch_constraints) and ctx.actor not in OPERATOR:
+        # Check privileges before the exemptions for reporting and settlement.
+        receipt = kind in ("run", "tdd.red", "tdd.green") and data.get("started")
+        proposing = kind == "control.proposal" and any(
+            row["member"] == ctx.actor and row["writing"] and row["state"] in ("accepted", "running")
+            for row in state.dispatches.values())
+        require(receipt or proposing or kind in ("run.started", "task.state", "tdd.confirm"),
+                "受管成员不能自行记账或修改控制。")
     if kind in ("control.set", "control.decision", "goal", "loop.lease", "loop.lease.end"):
         require(ctx.actor in OPERATOR, "成员无权取得或变更推进权。")
     if kind in ("operation.withdrawn", "operation.result", "operation.reconciled", "operation.confirmed",
@@ -584,7 +592,6 @@ def guard(ctx, state, kind, data):
         require(not claim, "找不到委派。")
         return
     if ctx.actor not in OPERATOR:
-        require(kind in ("run.started", "task.state", "tdd.confirm"), "受管成员不能修改控制或作出验收决定。")
         require(claim, "受管成员必须携带有效委派。")
     if kind == "operation.dispatched":
         action = state.operations[data["id"]]["action"]

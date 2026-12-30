@@ -839,7 +839,14 @@
     "test_delivery_cli_corrections.Corrections.test_effort_needs_trusted_submission_too",
     "test_delivery_cli_corrections.Corrections.test_lead_alias_is_not_an_independent_signer",
     "test_delivery_cli_corrections.Corrections.test_refused_submission_did_not_participate",
-    "test_delivery_dispatch_reserve.Reserve.test_cross_host_steps_reserve_separate_submissions"
+    "test_delivery_dispatch_reserve.Reserve.test_cross_host_steps_reserve_separate_submissions",
+    "test_delivery_cli_load.InstalledRoute.test_missing_only_blocks_the_consuming_route",
+    "test_delivery_cli_load.InstalledRoute.test_budget_exceeded_by_one_byte",
+    "test_delivery_cli_load.InstalledRoute.test_addon_required_once_and_unregistered_rule_refused",
+    "test_delivery_cli_load.LaunchDuringReplacement.test_goal_replaced_before_executable_never_starts",
+    "test_delivery_dispatch_contract.Managed.test_readers_cannot_write_exempt_events",
+    "test_delivery_dispatch_contract.Managed.test_required_investigation_can_start_before_its_own_evidence",
+    "test_delivery_cli_load.InstalledRoute.test_individual_limit_independent_of_base_size"
    ],
    "note": "采集中并发改文件未测"
   },
@@ -926,6 +933,7 @@
   "test_delivery_cli_corrections",
   "test_delivery_dispatch_reserve",
   "test_delivery_dispatch_revocation",
-  "test_delivery_review_replay"
+  "test_delivery_review_replay",
+  "test_delivery_cli_load"
  ]
 }

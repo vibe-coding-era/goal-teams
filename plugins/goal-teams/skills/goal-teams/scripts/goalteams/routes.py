@@ -26,6 +26,11 @@ ADDON_RULES = {"ui": policy.RULE_FILES["ui"][0], "agent": policy.RULE_FILES["age
                "release": policy.RULE_FILES["release"][0]}
 
 GATE_TEXT = policy.GATE_TEXT
+FILE_BUDGETS = {
+    "SKILL.md": 2863, "rules/work.md": 4096, "rules/tracked.md": 6144,
+    "rules/release.md": 4500, "rules/ui.md": 6000, "rules/agent-dev.md": 4500,
+}
+BASE_BYTES = {"discussion": 2863, "direct": 6601, "tracked": 11545}
 
 ESCALATION_SIGNALS = [
     "公共 API / 数据结构 / 迁移（--impact migration 或 --risk high）",
@@ -36,9 +41,34 @@ ESCALATION_SIGNALS = [
 ]
 
 
-def discussion() -> Dict[str, Any]:
-    return {"mode": "discussion", "size": "discussion", "rules": ["SKILL.md"], "team": [],
-            "gates": {}, "needs_state": False}
+def rule_sizes(skill, mode, rules):
+    from .util import EXIT, GTError
+    # Only stat the selected files. Domain add-ons are charged separately from the base.
+    base = ["SKILL.md", *BASE_RULES[mode]]
+    known = set(base) | set(ADDON_RULES.values())
+    if rules[:len(base)] != base or len(set(rules)) != len(rules) or set(rules) - known:
+        raise GTError("规则路径未登记、重复或缺少必需项。", code=EXIT.blocked)
+    sizes = {}
+    for rel in rules:
+        path = skill / rel
+        if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+            raise GTError("缺少可用的规则文件：" + rel, code=EXIT.blocked)
+        sizes[rel] = path.stat().st_size
+        if not 0 < sizes[rel] <= FILE_BUDGETS.get(rel, 0):
+            raise GTError("安装版规则文件为空或超过字节上限：" + rel, code=EXIT.blocked)
+    for key, limit in BASE_BYTES.items():
+        files = ["SKILL.md", *BASE_RULES[key]]
+        if all(f in sizes for f in files) and sum(sizes[f] for f in files) > limit:
+            raise GTError("安装版基础规则超过路径字节上限。", code=EXIT.blocked)
+    return sizes
+
+
+def discussion(skill=None) -> Dict[str, Any]:
+    facts = {"mode": "discussion", "size": "discussion", "rules": ["SKILL.md"], "team": [],
+             "gates": {}, "needs_state": False}
+    if skill:
+        facts["bytes"] = sum(rule_sizes(skill, "discussion", facts["rules"]).values())
+    return facts
 
 
 def describe(mode: str, risk: str = "normal", domains: List[str] = (), impact: str = "behavior_change",

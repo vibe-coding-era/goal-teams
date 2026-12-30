@@ -509,7 +509,10 @@ def readiness(state: Any) -> Dict[str, Dict[str, Any]]:
             if not probe or not _probed(state, task, probe):
                 done.append("外部操作结果未确认，请先对账。")
         allowed = [a for a in commands if not actions[a]]
-        result[key] = {"allowed_actions": allowed, "action_reasons": dict(actions, done=done),
+        # Investigation is read-only, never an automatic command or its own exit condition.
+        if pending:
+            reasons.append("外部操作结果未确认，请先对账。")
+        result[key] = {"allowed_actions": allowed, "action_reasons": dict(actions, done=done, investigate=reasons + gaps),
                        "reasons": list(dict.fromkeys(msg for issues in actions.values() for msg in issues)) if not allowed else [],
                        "waiting": waiting, "remaining": remaining, "revision": state.plan["revision"],
                        "satisfied": satisfied, "auto_freeze": bool(operation and allowed)}
