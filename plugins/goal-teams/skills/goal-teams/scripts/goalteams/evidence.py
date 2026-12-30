@@ -846,6 +846,11 @@ def cmd_review(ctx: Ctx) -> int:
             items = items.get("reviews") or []
         if not isinstance(items, list) or not items:
             raise GTError("评审文件需要非空列表。")
+        fields = ("task", "by", "verdict", "note", "dispatch", "rebind")
+        for index, item in enumerate(items, 1):
+            if (not isinstance(item, dict) or not isinstance(item.get("self", False), bool)
+                    or any(item.get(k) is not None and not isinstance(item[k], str) for k in fields)):
+                raise GTError("批量评审第 %d 项格式有误，self 必须是布尔值，其余评审字段应为文本。" % index)
         ensure_direct_state(ctx, None, title="评审")
         results = []
         failed = 0

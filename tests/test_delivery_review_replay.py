@@ -52,6 +52,19 @@ class Replay(unittest.TestCase):
         self.r.ok("task", "done", "T1")
         self.r.ok("rerun")
 
+    def test_bad_batch_types_are_refused_before_any_signature(self):
+        task = dict(task="T1", by="goal_reviewer", verdict="pass", note="verified", dispatch="D999", rebind="R999")
+        before = self.r.events()
+        for bad in (dict(task, note=3), dict(task, by=[]), dict(task, dispatch={}), dict(task, rebind=7),
+                    dict(task, self="false"), None):
+            with self.subTest(bad=bad):
+                self.r.write(".goal-teams/input.json", json.dumps([bad]))
+                result = self.r.gt("review", "--file", ".goal-teams/input.json")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertIn("批量评审", result.stderr)
+                self.assertEqual(self.r.events(), before)
+
     def test_current_independent_review_can_rebind_only_unchanged_local_evidence(self):
         from tests.test_delivery_integration import item
         from goalteams import checks, graph_contract

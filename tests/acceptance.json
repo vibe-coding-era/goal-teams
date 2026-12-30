@@ -839,6 +839,7 @@
     "test_delivery_cli_corrections.Corrections.test_mandatory_role_needs_an_explicit_step_and_identity",
     "test_delivery_dispatch_reserve.Reserve.test_hard_audit_remains_reserved_after_last_task_is_approved",
     "test_delivery_review_replay.Replay.test_roles_and_models_cannot_create_a_new_identity",
+    "test_delivery_review_replay.Replay.test_bad_batch_types_are_refused_before_any_signature",
     "test_delivery_review_replay.Replay.test_current_independent_review_can_rebind_only_unchanged_local_evidence",
     "test_delivery_review_replay.Replay.test_rule_rollback_prevents_rebinding_old_local_check",
     "test_delivery_review_replay.Replay.test_late_dispute_blocks_reference_and_release_until_resolved",
