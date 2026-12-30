@@ -657,11 +657,11 @@ def cmd_plan_show(ctx: Ctx) -> int:
 def cmd_status(ctx: Ctx) -> int:
     state = ctx.goal_required()
     text = render.dashboard(state, ctx.config, ctx.lang, ctx.web(), oos=ctx.oos())
-    payload = {"goal": state.goal, "round": state.round, "estimate": state.estimate,
+    data = {"goal": state.goal, "round": state.round, "estimate": state.estimate,
                "counts": state.counts(), "plan": state.plan, "blocked": [t.id for t in state.blocked()]}
-    if state.dispatches:
-        payload["dispatch"] = render.delegation(state)
-    out(ctx, text, payload)
+    if state.dispatches or state.dispatch_constraints:
+        data["dispatch"] = render.delegation(state)
+    out(ctx, text, data)
     return EXIT.ok
 
 

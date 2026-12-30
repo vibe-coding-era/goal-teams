@@ -402,9 +402,9 @@ def problems(state, task_id=None, release=False):
         if action in SIGN and row["state"] not in LIVE + ("returned", "signed"):
             issues.append("%s 尚缺受管审核。" % key)
         if row["state"] in ("returned", "signed") and not _submitted(row):
-            issues.append("%s 缺少配置提交凭证。" % key)
+            issues.append("%s 缺少配置提交凭证（%s）。" % (key, row["id"]))
         if (row.get("requires_actual") or row.get("exclusive")) and not row.get("verified_model"):
-            issues.append("%s 缺少强制型号实测记录。" % key)
+            issues.append("%s 缺少强制型号实测记录（%s）。" % (key, row["id"]))
         if row.get("disputed") and action not in SIGN and action != "investigate":
             issues.append("%s 有未核清的实际运行争议。" % key)
     for key, limit in state.dispatch_constraints.items():

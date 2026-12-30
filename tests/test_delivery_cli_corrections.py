@@ -98,6 +98,11 @@ class Corrections(unittest.TestCase):
                   row["id"])
         self.assertTrue(dispatch.work_problems(reduce(self.r.events()), "T1"))
 
+        status = self.r.ok("status")
+        self.assertNotIn("缺口 0", status)
+        self.assertIn(row["id"], status)
+        self.assertIn("提交凭证", status)
+
     def test_proven_request_does_not_require_an_optional_readback(self):
         from argparse import Namespace
         from goalteams import dispatch_cli
@@ -110,6 +115,8 @@ class Corrections(unittest.TestCase):
         self.call("record", dict(kind="returned", instance="worker", payload_sha256=row["payload_sha256"]),
                   row["id"])
         self.assertEqual(dispatch.work_problems(reduce(self.r.events()), "T1"), [])
+
+        self.assertEqual(json.loads(self.r.ok("status", "--json"))["dispatch"]["problems"], [])
 
     def test_dispatch_and_run_bans_cover_all_entry_points(self):
         import sys
