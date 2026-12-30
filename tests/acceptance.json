@@ -846,7 +846,8 @@
     "test_delivery_cli_load.LaunchDuringReplacement.test_goal_replaced_before_executable_never_starts",
     "test_delivery_dispatch_contract.Managed.test_readers_cannot_write_exempt_events",
     "test_delivery_dispatch_contract.Managed.test_required_investigation_can_start_before_its_own_evidence",
-    "test_delivery_cli_load.InstalledRoute.test_individual_limit_independent_of_base_size"
+    "test_delivery_cli_load.InstalledRoute.test_individual_limit_independent_of_base_size",
+    "test_delivery_cli_corrections.Corrections.test_restart_status_includes_unsettled_delegation_and_unknown_cost"
    ],
    "note": "采集中并发改文件未测"
   },

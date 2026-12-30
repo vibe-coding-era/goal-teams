@@ -127,6 +127,32 @@ class Corrections(unittest.TestCase):
             with self.subTest(rule=rule), self.assertRaises(AssertionError):
                 self.call("amend", dict(reason="incomplete", constraints=[rule]))
 
+    def test_restart_status_includes_unsettled_delegation_and_unknown_cost(self):
+        import sys
+        command = ["run", "T1", "--kind", "affected", "--", sys.executable, "-c",
+                   "from pathlib import Path;p=Path('.goal-teams/once');ok=p.exists();p.touch();exit(int(not ok))"]
+        self.assertNotEqual(self.r.gt(*command).returncode, 0)
+        self.r.ok(*command)
+        self.r.ok("task", "done", "T1")
+        job = dict(task="T1", member="goal_reviewer", host="codex")
+        check = json.loads(self.call("start", dict(job, key="check", actions=["review"]), "--json"))
+        self.call("record", dict(kind="returned", instance="a", payload_sha256=check["payload_sha256"]), check["id"])
+        work = json.loads(self.call("start", dict(job, key="work", actions=["investigate"]), "--json"))
+        before = self.r.events()
+        info = json.loads(self.r.ok("status", "--json"))["dispatch"]
+        self.assertEqual(info["in_flight"], [work["id"]])
+        self.assertEqual(info["awaiting_review"], [check["id"]])
+        self.assertIsNone(info["cost"])
+        self.assertEqual(len(info["unstable"]), 1)
+        status = self.r.ok("status")
+        self.assertNotIn("缺口 0", status)
+        self.assertIn("cost unknown", self.r.ok("status", "--lang", "en"))
+        self.assertEqual(self.r.events(), before)
+        for text in (status, self.r.ok("resume"), self.r.ok("report")):
+            for part in (work["id"], check["id"], "费用未知", "不稳定"):
+                self.assertIn(part, text)
+        self.assertNotEqual(self.r.gt("finish", "--no-rerun").returncode, 0)
+
     def managed(self, **rule):
         from argparse import Namespace
         from goalteams.context import Ctx

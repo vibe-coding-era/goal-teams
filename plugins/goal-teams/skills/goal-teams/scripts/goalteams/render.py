@@ -266,11 +266,39 @@ def round_stats(state: State, round_number: int) -> Dict[str, int]:
     return {"started": started, "done": done, "accepted": accepted, "evidence": state.evidence_in_round(round_number)}
 
 
+def delegation(state):
+    """Use existing facts only. Unknown cost never becomes a zero estimate."""
+    from .dispatch import LIVE, SIGN
+    rows = state.dispatches.values()
+    return {"in_flight": [r["id"] for r in rows if r["state"] in LIVE],
+            "awaiting_review": [r["id"] for r in rows if r["state"] == "returned" and r["actions"][0] in SIGN],
+            "disputed": [r["id"] for r in rows if r.get("disputed")],
+            "unstable": [[bad["id"], good["id"]] for bad, good in state.flaky()],
+            "cost": None}
+
+
+def _dispatch_line(state, lang):
+    data = delegation(state)
+    labels = (("在途", "待签收", "争议", "不稳定", "费用未知") if lang == "zh" else
+              ("in flight", "awaiting review", "disputed", "unstable", "cost unknown"))
+    parts = []
+    for key, label in zip(("in_flight", "awaiting_review", "disputed", "unstable"), labels):
+        values = data[key]
+        if values:
+            ids = ", ".join("→".join(v) if key == "unstable" else v for v in values[:4])
+            parts.append("%s %d (%s%s)" % (label, len(values), ids, "…" if len(values) > 4 else ""))
+    return "**PM** " + " · ".join(parts + [labels[-1]])
+
+
 def gaps(state: State, oos: Optional[int]) -> int:
     failed = len(state.open_failures())
     rejected = sum(1 for task in state.active_tasks() if task.reviews and task.reviews[-1].get("verdict") == "fail"
                    and task.state != "accepted")
-    return failed + rejected + (oos or 0)
+    pending = set()
+    if state.dispatches:
+        data = delegation(state)
+        pending.update(data["in_flight"] + data["awaiting_review"] + data["disputed"])
+    return failed + rejected + len(pending) + (oos or 0)
 
 
 def loop_view(state: State, lang: str, round_number: int, decision: Optional[Dict[str, Any]],
@@ -323,6 +351,8 @@ def dashboard(state: State, config: Dict[str, Any], lang: str, web: Optional[str
     if round_number is None:
         round_number, decision = reported_round(state)
     parts = [board(state, t), context_table(state, config, lang, web), loop_view(state, lang, round_number, decision, oos)]
+    if state.dispatches:
+        parts.insert(1, _dispatch_line(state, lang))
     if state.running:
         parts.insert(1, "⚠ %s" % (("有 %d 条命令已开始但没有回执（可能被中断，或仍在运行）：%s" if lang == "zh" else
                                    "%d command(s) started without a receipt (interrupted, or still running): %s") % (
@@ -643,6 +673,8 @@ def brief_report(state: State, config: Dict[str, Any], lang: str, result: Any, s
                                            len(result.criteria)) if result.criteria else "No business criteria declared."))
     if delivery := _delivery_progress(state):
         lines.append(delivery)
+    if state.dispatches:
+        lines.append(_dispatch_line(state, lang))
     if summary:
         lines.append(summary)
     t = tr(lang)
@@ -755,6 +787,8 @@ def resume(state: State, project: Any, result: Any, max_bytes: Optional[int] = N
             progress.append("%s 有待 Green 的 Red %s（%s）" % (task.id, red["id"], red.get("outcome")))
     if delivery := _delivery_progress(state):
         progress.insert(0, delivery)
+    if state.dispatches:
+        progress.insert(0, _dispatch_line(state, "zh"))
     sections["当前进度"] = progress
     sections["未决事项"] = list(result.reasons) or ["（无）"]
     details = []

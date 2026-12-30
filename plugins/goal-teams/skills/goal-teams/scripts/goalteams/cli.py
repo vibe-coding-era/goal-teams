@@ -659,6 +659,8 @@ def cmd_status(ctx: Ctx) -> int:
     text = render.dashboard(state, ctx.config, ctx.lang, ctx.web(), oos=ctx.oos())
     payload = {"goal": state.goal, "round": state.round, "estimate": state.estimate,
                "counts": state.counts(), "plan": state.plan, "blocked": [t.id for t in state.blocked()]}
+    if state.dispatches:
+        payload["dispatch"] = render.delegation(state)
     out(ctx, text, payload)
     return EXIT.ok
 
