@@ -13,6 +13,12 @@ on:
         description: "Existing tag to release, e.g. v2.7.0"
         required: true
         type: string
+      original_run:
+        description: "Recovery only. Original release workflow run ID"
+        type: string
+      manifest_sha256:
+        description: "Recovery only. Original release.json SHA-256 from that build"
+        type: string
 
 permissions:
   contents: read
@@ -27,6 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
+      actions: read
       contents: write  # only for `gh release create`; the token is never written to disk
     env:
       # Untrusted text reaches scripts only through environment variables.
@@ -54,6 +61,78 @@ jobs:
             echo "::error::$TAG does not point at a commit on main; merge first, then tag."
             exit 1
           fi
+      - name: Require complete CI and determine whether this is recovery
+        id: preflight
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORIGINAL: ${{ inputs.original_run }}
+          MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+        run: |
+          python - <<'PYTHON'
+          import json, os, re, subprocess
+          from tools import check
+
+          def api(path):
+              return json.loads(subprocess.check_output(["gh", "api", "repos/{owner}/{repo}/" + path]))
+
+          def pages(path):
+              return json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
+                                                         "repos/{owner}/{repo}/" + path]))
+
+          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if sha != os.environ["GITHUB_SHA"]:
+              raise SystemExit("Select the tag itself as workflow ref, or use the matching main commit.")
+          run = api("actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=" + sha + "&per_page=1")["workflow_runs"][0]
+          jobs = api("actions/runs/%d/jobs?filter=latest&per_page=100" % run["id"])
+          if len(jobs["jobs"]) != jobs["total_count"]:
+              raise SystemExit("Incomplete job history")
+          check.require_ci(sha, run, jobs["jobs"])
+          print("CI verified", sha, run["id"], len(jobs["jobs"]))
+
+          tag = os.environ["TAG"]
+          matches = [r for page in pages("releases?per_page=100") for r in page if r["tag_name"] == tag]
+          if len(matches) > 1 or any(r["draft"] for r in matches):
+              raise SystemExit("Ambiguous or draft release; reconcile manually")
+          original, digest = os.environ["ORIGINAL"], os.environ["MANIFEST_SHA"]
+          if original or digest:
+              if not re.fullmatch("[1-9][0-9]*", original) or not re.fullmatch("[0-9a-f]{64}", digest):
+                  raise SystemExit("Recovery requires both original run and manifest SHA-256")
+              source = api("actions/runs/" + original)
+              if (source["head_sha"] != sha or source["path"] != ".github/workflows/release.yml"
+                      or source["status"] != "completed" or source["event"] not in ("push", "workflow_dispatch")):
+                  raise SystemExit("Wrong build provenance")
+          previous = pages("actions/workflows/release.yml/runs?head_sha=" + sha + "&per_page=100")
+          runs = [r for page in previous for r in page["workflow_runs"]]
+          current = int(os.environ["GITHUB_RUN_ID"])
+          ids = {r["id"] for r in runs}
+          if current not in ids or len(ids) != len(runs) or len(runs) != previous[0]["total_count"]:
+              raise SystemExit("Incomplete release history")
+          built = False
+          for r in runs:
+              last = r["run_attempt"]
+              if r["head_sha"] != sha or last < 1:
+                  raise SystemExit("Unknown release attempt")
+              if r["id"] == current:
+                  if last != int(os.environ["GITHUB_RUN_ATTEMPT"]):
+                      raise SystemExit("Current release attempt changed")
+                  last -= 1
+              elif r["status"] != "completed":
+                  raise SystemExit("Concurrent release attempt")
+              for attempt in range(1, last + 1):
+                  history = pages("actions/runs/%d/attempts/%d/jobs?per_page=100" % (r["id"], attempt))
+                  prior = [job for page in history for job in page["jobs"]]
+                  if len(prior) != 1 or history[0]["total_count"] != 1 or prior[0]["status"] != "completed":
+                      raise SystemExit("Incomplete release job history")
+                  results = [step["conclusion"] for step in prior[0]["steps"]
+                             if step["name"] == "Build the release assets once"]
+                  if len(results) != 1 or not results[0]:
+                      raise SystemExit("Unknown previous build result")
+                  built |= results[0] != "skipped"
+          action = check.release_action(bool(matches), built, bool(original))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("action=" + action, file=out)
+          PYTHON
       - name: Repository checks
         shell: bash
         run: |
@@ -62,11 +141,22 @@ jobs:
       - name: Unit tests
         shell: bash
         run: python -m unittest discover -s tests -t .
+      - name: Recover the exact original assets
+        if: steps.preflight.outputs.action != 'build'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORIGINAL: ${{ inputs.original_run }}
+          MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+        run: |
+          gh run download "$ORIGINAL" -n "release-$GITHUB_SHA" -D dist
+          echo "$MANIFEST_SHA  dist/release.json" | sha256sum -c -
       - name: Build the release assets once
+        if: steps.preflight.outputs.action == 'build'
         shell: bash
         run: python tools/release.py build --out dist
       - name: Sign SHA256SUMS
-        if: env.HAS_SIGNING_KEY == 'true'
+        if: steps.preflight.outputs.action == 'build' && env.HAS_SIGNING_KEY == 'true'
         shell: bash
         env:
           SIGNING_KEY: ${{ secrets.GOAL_TEAMS_RELEASE_SIGNING_KEY }}
@@ -84,6 +174,22 @@ jobs:
           set -- dist
           if [ -f keys/release-ed25519.pub ]; then set -- "$@" --pubkey keys/release-ed25519.pub; fi
           python tools/release.py verify "$@"
+          python - <<'PYTHON'
+          import json, os, subprocess
+          from pathlib import Path
+          doc = json.loads(Path("dist/release.json").read_text())
+          tree = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+          if (doc["version"], doc["commit"], doc["tree"]) != (os.environ["TAG"][1:], os.environ["GITHUB_SHA"], tree):
+              raise SystemExit("Release identity mismatch")
+          PYTHON
+          sha256sum dist/release.json
+      - name: Retain the verified originals before publishing
+        if: steps.preflight.outputs.action == 'build'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
       - name: Release notes from CHANGELOG.md
         shell: bash
         run: |
@@ -100,35 +206,8 @@ jobs:
             fi
             echo '- 校验：把全部资产下载到一个空目录，在本仓库的检出中运行 `python3 tools/release.py verify <目录>`。'
           } >> "$notes"
-      - name: Compare with a release that already exists (re-run after a failed readback)
-        id: existing
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          # Four cases: no release -> publish; same assets -> only verify again; different or
-          # partial assets -> stop, nothing is overwritten or re-uploaded.
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            echo "state=absent" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          mkdir -p existing
-          gh release download "$TAG" -D existing || true
-          if [ -z "$(ls -A existing)" ]; then
-            echo "::error::Release $TAG exists but has no assets. Delete the empty release or add the assets by hand; this workflow does not overwrite an existing release."
-            exit 1
-          fi
-          if diff -r dist existing >/dev/null; then
-            echo "Release $TAG already holds exactly the assets built now; publishing is skipped."
-            echo "state=same" >> "$GITHUB_OUTPUT"
-          else
-            diff -rq dist existing || true
-            echo "::error::Release $TAG exists with different or partial assets. Nothing was changed; decide by hand (compare dist/ with existing/)."
-            exit 1
-          fi
       - name: Publish the GitHub Release
-        if: steps.existing.outputs.state == 'absent'
+        if: steps.preflight.outputs.action != 'readback'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

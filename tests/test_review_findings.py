@@ -54,7 +54,8 @@ class FindingTests(unittest.TestCase):
         repo.ok("task", "done", "T1")
         repo.ok("rerun")
         self.assertEqual(json.loads(repo.gt("--json", "check").stdout)["criteria"][0]["status"], "passed")
-        repo.ok("goal", "--edit-done", "C1", "all tests pass, including new ones")
+        self.assertEqual(repo.gt("goal", "--edit-done", "C1", "all tests pass, including new ones").returncode, 2)
+        repo.ok("goal", "--edit-done", "C1", "all tests pass, including new ones", "--check", shlex.join(UNITTEST))
         self.assertEqual(json.loads(repo.gt("--json", "check").stdout)["criteria"][0]["status"], "not_run")
 
     def test_2_concurrent_dispatch_runs_a_once_operation_once(self):
@@ -96,6 +97,16 @@ class FindingTests(unittest.TestCase):
                      ("plan", "apply"), ("verify", "--reset-head", "--reason", "xxxx")):
             result = repo.gt(*args, env=sub)
             self.assertEqual(result.returncode, 3, "%s: %s" % (args, result.stderr))
+        from goalteams.ledger import Project
+        self.assertEqual(repo.gt("propose", "--kind", "scope", "--text", "需要改 README", env=sub).returncode, 4)
+        goal = json.loads(repo.ok("--json", "goal", "--show"))
+        Project(repo.path).append("loop.lease", {"epoch": 1, "deadline_at": "2099-01-01T00:00:00Z"}, "lead")
+        import time
+        sub.update(GT_LOOP_GOAL=goal["id"], GT_LOOP_GOAL_SEQ=str(goal["seq"]), GT_LOOP_EPOCH="1")
+        self.assertEqual(repo.gt("propose", "--kind", "scope", "--text", "缺少项目", env=sub).returncode, 4)
+        sub.update(GT_LOOP_PROJECT=Project(repo.path).manifest()["project"]["id"],
+                   GT_LOOP_ROOT=str(repo.path.resolve()), GT_LOOP_END=str(time.monotonic()+120),
+                   GT_LOOP_DEADLINE="2099-01-01T00:00:00Z")
         self.assertEqual(repo.gt("propose", "--kind", "scope", "--text", "需要改 README", env=sub).returncode, 0)
         self.assertEqual(repo.gt("goal", "--show", env=sub).returncode, 0)
         self.assertEqual(repo.gt("run", "-", "--kind", "release", "--", *TRUE, env=sub).returncode, 3)
@@ -131,7 +142,7 @@ class FindingTests(unittest.TestCase):
             try:
                 repo.ok("init")
                 repo.ok("goal", "g", "--mode", mode, "--impact", "config_change")
-                repo.ok("task", "add", "T1", "x", "--accept", "a", "--exit", "e")
+                repo.ok("task", "add", "T1", "x", "--accept", "a", "--exit", "e", "--scope", "src/calc.py")
                 repo.write("src/calc.py", FIXED)
                 repo.ok("run", "T1", "--kind", "affected", "--", *TRUE)
                 repo.ok("task", "done", "T1")

@@ -84,7 +84,7 @@ def required_gates(mode: str, risk: str, domains: Iterable[str], impact: str, ph
     domains = normalize_domains(domains)
     asks = set(user_requirements or ())
     profile = profile or {}
-    high = risk == "high"
+    high = risk == "high" or impact == "migration"
     release = phase == "release"
     behavior = impact in ("behavior_change", "migration", "config_change")
     gates: "OrderedDict[str, GateRule]" = OrderedDict()

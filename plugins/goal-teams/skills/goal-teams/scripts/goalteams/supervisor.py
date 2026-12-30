@@ -36,17 +36,54 @@ SUBSESSION_HEADER = (
 
 
 # ------------------------------------------------------------------ deterministic decision
-def fingerprint(result: CompletionResult) -> str:
-    """What is still open, as evidence: same gaps + same source = no progress, whatever the ids say."""
-    gaps = sorted(result.reasons)
-    gates = sorted("%s=%s" % kv for kv in result.gates.items())
-    criteria = sorted("%s=%s" % (c["id"], c["status"]) for c in result.criteria)
-    return sha256_text(canonical_json({"gaps": gaps, "gates": gates, "criteria": criteria,
-                                       "source": result.source_digest}))[:16]
+def fingerprint(result: CompletionResult, state: Optional[State] = None) -> str:
+    """Last outcome per check, without log paths, receipt ids, prose or counts."""
+    facts = {"gates": result.gates, "status": result.status,
+             "criteria": [(c["id"], c["status"]) for c in result.criteria]}
+    if state is not None:
+        facts.update(goal=state.goal_seq, revision=state.plan.get("revision"),
+                     tasks=[(t.id, t.state, t.stale, t.external) for t in state.active_tasks()])
+        outcomes = {}
+        for r in state.receipts.values():
+            if r.get("id") in state.retired or r.get("type") == "diff" or r.get("invalid"):
+                continue
+            key = canonical_json([r.get(k) for k in ("task", "type", "kind", "name", "cmd", "cwd")])
+            outcomes[key] = [r.get("task_scope_digest") or r.get("impl_digest") or r.get("code_digest"),
+                             r.get("outcome"), r.get("passed"), r.get("timed_out")]
+        facts["checks"] = outcomes
+    return sha256_text(canonical_json(facts))[:16]
+
+
+def _wait_for_person(state: State, result: CompletionResult) -> bool:
+    if any(row.get("check") and row["status"] not in ("passed", "needs_confirmation")
+           for row in result.criteria):
+        return False
+    if result.status in ("acceptance_required", "review_required"):
+        return True
+    # A mandatory review can also be the only missing graph exit.
+    if (result.status != "unverified" or state.open_failures()
+            or result.gates.get("review") not in ("not_run", "stale", "failed")
+            or result.gates.get("task_graph") != "failed"):
+        return False
+    graph = state.plan.get("graph") or {}
+    if result.gates.get("affected") == "failed" or result.gates.get("tdd") == "failed":
+        return False
+    for task in state.active_tasks():
+        if task.state not in ("done", "accepted"):
+            return False
+        missing = graph_contract.exit_problems(state, task)
+        if not missing:
+            continue
+        required = graph["tasks"][task.id]["exit_condition"]["required_receipt_types"]
+        # For a done task awaiting its first mandatory review that exit is
+        # necessarily missing. Any additional gap still needs work.
+        if len(missing) != 1 or "review" not in required or task.state != "done" or task.reviews:
+            return False
+    return True
 
 
 def _unsettled_operations(state: State) -> List[str]:
-    return [op["id"] for op in state.operations.values() if op["state"] in ("dispatched", "unknown")]
+    return [op["id"] for op in state.operations.values() if op["state"] in ("dispatched", "unknown", "executed")]
 
 
 def _require_settled_operations(state: State) -> None:
@@ -66,7 +103,7 @@ def _independent_work(state: State, result: CompletionResult) -> List[str]:
 
 def decide(state: State, result: CompletionResult, budget: Dict[str, Any], rounds_used: int) -> Dict[str, Any]:
     """The decision for the round that just ended."""
-    data: Dict[str, Any] = {"round": state.round, "fingerprint": fingerprint(result), "snapshot_ref": result.snapshot_ref,
+    data: Dict[str, Any] = {"round": state.round, "fingerprint": fingerprint(result, state), "snapshot_ref": result.snapshot_ref,
                             "gaps": result.reasons[:10], "rounds_used": rounds_used, "rounds_budget": budget.get("rounds")}
     unsettled = _unsettled_operations(state)
     independent = _independent_work(state, result)
@@ -80,10 +117,14 @@ def decide(state: State, result: CompletionResult, budget: Dict[str, Any], round
     if budget.get("rounds") is not None and rounds_used >= int(budget["rounds"]):
         data.update(decision="budget_exhausted", reason="已用 %d 轮，预算 %d 轮" % (rounds_used, int(budget["rounds"])))
         return data
-    previous = state.loop_next[-1] if state.loop_next else None
-    new_evidence = state.evidence_in_round(state.round) > 0
-    if previous is not None and previous.get("fingerprint") == data["fingerprint"] and not new_evidence:
-        data.update(decision="stalled", reason="与上一轮相同的缺口，且本轮没有新证据")
+    if _wait_for_person(state, result):
+        data.update(decision="blocked", reason="；".join(result.reasons[:3]))
+        return data
+    history = [d.get("fingerprint") for d in state.loop_next if d.get("round", 0) < state.round]
+    fp = data["fingerprint"]
+    if history and (history[-1] == fp or
+                    (len(history) >= 3 and history[-2] == fp and history[-3] == history[-1])):
+        data.update(decision="stalled", reason="检查结果与缺口连续相同或两态反复")
         return data
     if independent:
         data.update(ready_tasks=independent, blocked_closure=graph_contract.blocked_closure(state))
@@ -128,24 +169,59 @@ def consumed(state: State) -> Dict[str, Any]:
     return {"rounds": rounds, "minutes": round(minutes, 3), "unsettled": len(pending)}
 
 
+def _changed_limits(state: State, lease) -> set:
+    if not lease or (state.control or {}).get("seq", 0) <= lease.get("seq", 0):
+        return set()
+    previous = lease.get("operator_budget") or control.DEFAULT_BUDGET
+    return {k for k, v in control.budget_of(state).items() if previous.get(k) != v}
+
+
 def _deadline(state: State, budget: Dict[str, Any]) -> Tuple[Optional[str], float]:
     """``(absolute deadline ISO, remaining minutes)``: the first lease fixes the deadline and later runs inherit
     it; only an operator budget change (gt control set) after the last lease sets a new one."""
     last = state.lease or (state.lease_history[-1] if state.lease_history else None)
-    revised = last is not None and (state.control or {}).get("seq", 0) > last.get("seq", 0)
+    revised = "minutes" in _changed_limits(state, last)
     for lease in ([] if revised else [state.lease] + list(reversed(state.lease_history))):
         if lease and lease.get("deadline_at"):
             deadline = lease["deadline_at"]
             remaining = (_parse(deadline) - _parse(now_iso())).total_seconds() / 60.0
-            return deadline, remaining
+            return deadline, min(remaining, float(budget["minutes"]) - consumed(state)["minutes"])
     total = float(budget.get("minutes") or 0)
     remaining = total - consumed(state)["minutes"]
-    deadline = (_parse(now_iso()) + _dt.timedelta(minutes=max(remaining, 0))).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return deadline, remaining
+    now = _parse(now_iso())
+    deadline = (now + _dt.timedelta(minutes=max(remaining, 0))).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # The lease stores whole seconds. Bound the first monotonic clock by the
+    # same interval as a takeover, even if the wall clock stalls or moves back.
+    return deadline, min(remaining, (_parse(deadline) - now).total_seconds() / 60.0)
 
 
 def _parse(text: str) -> _dt.datetime:
     return _dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+
+
+class Deadline:
+    """Absolute lease deadline and a process-local upper bound, both in seconds."""
+    def __init__(self, absolute: str, remaining: float, started: float):
+        self.absolute = absolute
+        self.end = started + remaining * 60
+
+    def remaining(self, stamp=None):
+        wall = (_parse(self.absolute) - _parse(stamp or now_iso())).total_seconds()
+        return min(wall, self.end - time.monotonic())
+
+    def limit(self, timeout=None, stamp=None):
+        from .runner import BoundedTimeout
+        if isinstance(timeout, BoundedTimeout):
+            # Already admitted. The runner will settle even a zero remainder.
+            return timeout
+        left = self.remaining(stamp)
+        if left <= 0:
+            raise GTError("timed_out: 监督器总时限已到。", code=EXIT.blocked)
+        return BoundedTimeout(min(timeout, left) if timeout is not None else left, self.remaining)
+
+    def guard(self, kind, stamp):
+        if kind in ("run.started", "loop.reserve", "goal.finished"):
+            self.limit(stamp=stamp)
 
 
 # ------------------------------------------------------------------ lease (one supervisor per goal)
@@ -158,8 +234,9 @@ def expect_lease(epoch: int) -> Callable[[State], None]:
     return check
 
 
-def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str) -> Dict[str, Any]:
-    state = ctx.state(refresh=True)
+def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str,
+               state: State, binding: Dict[str, str]) -> Dict[str, Any]:
+    # Compare the original admission snapshot, even when graph preparation refreshed the context.
     current = state.lease
     if current and current.get("status") == "active":
         alive = pid_alive(int(current.get("pid") or 0))
@@ -168,12 +245,15 @@ def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str) ->
                 current.get("epoch"), current.get("pid"), current.get("host"), current.get("ts")), code=EXIT.blocked)
     epoch = int((current or {}).get("epoch") or 0) + 1
     data = {"epoch": epoch, "pid": os.getpid(), "host": host, "budget": budget, "deadline_at": deadline_at,
+            "operator_budget": control.budget_of(state), "project_id": binding["GT_LOOP_PROJECT"],
             "takeover_from": (current or {}).get("epoch") if current and current.get("status") == "active" else None}
 
     def expect(now: State) -> None:
         lease = now.lease
-        if lease and lease.get("status") == "active" and lease.get("epoch") != (current or {}).get("epoch"):
-            raise GTError("另一个监督器刚刚取得了租约（epoch %s）。" % lease.get("epoch"), code=EXIT.conflict)
+        if binding != control.project_binding(ctx.project) or now.control != state.control:
+            raise GTError("项目或控制面已变更，请重新核对预算。", code=EXIT.conflict)
+        if lease != current or consumed(now) != consumed(state):
+            raise GTError("另一个监督器刚刚取得了租约（epoch %s）。" % (lease or {}).get("epoch"), code=EXIT.conflict)
 
     ctx.append("loop.lease", data, expect=expect)
     return data
@@ -183,7 +263,8 @@ def take_lease(ctx: Ctx, host: str, budget: Dict[str, Any], deadline_at: str) ->
 def cmd_loop_run(ctx: Ctx) -> int:
     args = ctx.args
     control.require_operator("gt loop run")
-    state = ctx.active_goal_required()
+    state = admission = ctx.active_goal_required()
+    binding = control.project_binding(ctx.project)
     from . import adapters
     try:
         adapter = adapters.get(args.host, args.host_arg or [])
@@ -195,13 +276,15 @@ def cmd_loop_run(ctx: Ctx) -> int:
     budget = control.budget_of(state)
     # the budget a previous run of this goal used stays in force unless the operator changed it since
     last_lease = state.lease or (state.lease_history[-1] if state.lease_history else None)
-    if last_lease and last_lease.get("budget") and (state.control or {}).get("seq", 0) < last_lease.get("seq", 0):
-        budget.update(last_lease["budget"])
+    if last_lease and last_lease.get("budget"):
+        changed = _changed_limits(state, last_lease)
+        budget.update({k: v for k, v in last_lease["budget"].items() if k not in changed})
     for key, value in (("rounds", args.rounds), ("minutes", args.minutes), ("round_minutes", args.round_minutes),
                        ("check_minutes", args.check_minutes)):
         if value is not None:
             budget[key] = value
     used = consumed(state)
+    started = time.monotonic()
     deadline_at, remaining = _deadline(state, budget)
     remaining = min(remaining, float(budget["minutes"]) - used["minutes"])  # wall clock and spent minutes both bound it
     lines: List[str] = ["监督器：宿主 %s（%s）· 预算 %d 轮 / %s 分钟 · 已用 %d 轮（含未结算预留 %d）· 截止 %s" % (
@@ -213,25 +296,34 @@ def cmd_loop_run(ctx: Ctx) -> int:
     if state.active_tasks():
         # A real supervisor execution has the same graph admission as run/task start/packet.
         state = graph_contract.ensure_frozen(ctx)
-    lease = take_lease(ctx, args.host, budget, deadline_at)
+    if state.control != admission.control or state.lease != last_lease or consumed(state) != used:
+        raise GTError("监督器预算快照已过期。", code=EXIT.conflict)
+    lease = take_lease(ctx, args.host, budget, deadline_at, admission, binding)
     epoch = lease["epoch"]
-    started = time.monotonic()
+    clock = Deadline(deadline_at, remaining, started)
+    ctx.supervisor_epoch = epoch
+    ctx.limit_timeout = clock.limit
+    ctx.project.time_guard = clock.guard
     rounds_used = used["rounds"]
     outcome = "stopped"
     detail = ""
-    env = {control.SUBSESSION_ENV: "1", "GT_LOOP_EPOCH": str(epoch), "GT_LOOP_GOAL": ctx.goal_id() or ""}
+    env = {**binding, control.SUBSESSION_ENV: "1", "GT_LOOP_EPOCH": str(epoch), "GT_LOOP_GOAL": ctx.goal_id() or "",
+           "GT_LOOP_GOAL_SEQ": str(state.goal_seq), "GT_LOOP_END": str(clock.end),
+           "GT_LOOP_DEADLINE": deadline_at}
     try:
         while True:
             state = ctx.state(refresh=True)
+            expect_lease(epoch)(state)
+            clock.limit()
             _require_settled_operations(state)
             result = checks.judge(ctx.project, state)
             if result.ok:
                 result, _, recorded = _finish(ctx, budget)
                 outcome, detail = ("achieved", "gt finish 已记录达成") if recorded else ("stopped", "finish 未通过")
                 break
-            elapsed = (time.monotonic() - started) / 60.0
-            if remaining - elapsed <= 0.001:
-                outcome, detail = "timed_out", "总预算 %s 分钟已到（截止 %s）" % (budget["minutes"], deadline_at)
+            clock.limit()
+            if _wait_for_person(state, result):
+                outcome, detail = "blocked", "；".join(result.reasons[:3])
                 break
             if rounds_used >= int(budget["rounds"]):
                 outcome, detail = "budget_exhausted", "已用 %d 轮，预算 %d 轮" % (rounds_used, int(budget["rounds"]))
@@ -240,12 +332,13 @@ def cmd_loop_run(ctx: Ctx) -> int:
                 outcome, detail = "blocked", "；".join(result.reasons[:3])
                 break
             round_no = state.round
-            round_minutes = min(float(budget["round_minutes"]), remaining - elapsed)
+            round_minutes = clock.limit(float(budget["round_minutes"]) * 60) / 60
             ctx.append("loop.reserve", {"epoch": epoch, "round": round_no, "kind": "session", "minutes": round_minutes},
                        expect=expect_lease(epoch))
             prompt = SUBSESSION_HEADER + render.resume(state, ctx.project, result, 12000)["text"]
             log_path = ctx.project.evidence_dir / ("loop-e%d-r%d.log" % (epoch, round_no))
-            launch = adapter.launch(prompt, ctx.project.work_tree, log_path, round_minutes * 60.0, env)
+            expect_lease(epoch)(ctx.state(refresh=True))
+            launch = adapter.launch(prompt, ctx.project.work_tree, log_path, clock.limit(round_minutes * 60), env)
             ctx.append("loop.round", {"epoch": epoch, "round": round_no, "host": args.host, "exit_code": launch.exit_code,
                                       "timed_out": launch.timed_out, "duration_ms": launch.duration_ms,
                                       "charged_minutes": max(round_minutes if launch.timed_out else 0.0,
@@ -259,6 +352,7 @@ def cmd_loop_run(ctx: Ctx) -> int:
                 launch.usage.get("status", "unknown")))
             # the supervisor verifies: top up evidence that is safe to repeat (bounded by the check budget),
             # judge with the shared contract, record the achievement when it holds
+            clock.limit()
             result, repaired, recorded = _finish(ctx, budget)
             lines.extend("  补跑：%s" % item for item in repaired)
             if recorded:
@@ -279,7 +373,7 @@ def cmd_loop_run(ctx: Ctx) -> int:
             outcome, detail = "fenced", exc.message
             lines.append("本监督器已被新的租约取代，停止。")
         elif exc.code == EXIT.blocked:
-            outcome, detail = "blocked", exc.message
+            outcome, detail = ("timed_out" if "timed_out" in exc.message else "blocked"), exc.message
         else:
             raise
     except KeyboardInterrupt:
@@ -301,8 +395,12 @@ def cmd_loop_run(ctx: Ctx) -> int:
 def _finish(ctx: Ctx, budget: Dict[str, Any]):
     """The same path gt finish takes; the repair commands are bounded by the check budget."""
     from .finishing import finish_goal
+    def gate(state):
+        expect_lease(ctx.supervisor_epoch)(state)
+        ctx.limit_timeout(None)
+        _require_settled_operations(state)
     return finish_goal(ctx, release=False, timeout=float(budget.get("check_minutes") or 2) * 60.0,
-                       close_guard=_require_settled_operations)
+                       close_guard=gate)
 
 
 def cmd_loop_probe(ctx: Ctx) -> int:

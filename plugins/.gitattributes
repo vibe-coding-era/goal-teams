@@ -1,0 +1,2 @@
+# Keep runtime Python files byte-identical to their release inputs on Windows.
+goal-teams/skills/goal-teams/scripts/**/*.py text eol=lf

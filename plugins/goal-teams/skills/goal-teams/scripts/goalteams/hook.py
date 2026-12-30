@@ -62,7 +62,7 @@ def stop(stdin: Optional[TextIO] = None) -> int:
         kind = event.get("type")
         if kind == "goal":
             active_goal = True
-        if kind == "loop.decide" and (event.get("data") or {}).get("decision") == "stop":
+        if kind == "goal.finished" or (kind == "loop.decide" and (event.get("data") or {}).get("decision") == "stop"):
             active_goal = False
             last_activity = max(last_activity, int(event.get("seq", 0)))
         elif kind in ACTIVITY:
@@ -72,6 +72,9 @@ def stop(stdin: Optional[TextIO] = None) -> int:
     if not last_activity or last_report >= last_activity:
         return 0
     message = str(payload.get("last_assistant_message") or "")
+    if any(all("## " + part in message for part in headings) for headings in
+           (("结果", "关键证据", "未完成事项"), ("Result", "Key evidence", "Open items"))):
+        return 0
     if all(marker in message for marker in MARKERS[:2]) or (MARKERS[0] in message and MARKERS[2] in message):
         return 0
     marker = state_dir / (".hook-%d" % last_activity)

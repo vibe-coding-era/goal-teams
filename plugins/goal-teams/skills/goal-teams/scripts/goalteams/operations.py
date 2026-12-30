@@ -24,11 +24,20 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import runner
 from .context import Ctx, out
 from .state import State
-from .util import EXIT, GTError, today
+from .util import EXIT, GTError, pid_alive, today
 
 IDEMPOTENCY = ("once", "retry_safe")
 TERMINAL = ("confirmed",)
 RETRYABLE = ("failed",)
+
+
+UNSETTLED = ("unknown", "dispatched", "executed")
+
+
+def require_settled(state: State) -> None:
+    for op in state.operations.values():
+        if op["state"] in UNSETTLED:
+            raise GTError("外部操作结果未确认，请先 gt operation reconcile %s。" % op["id"], code=EXIT.blocked)
 
 
 def _grant_for(ctx: Ctx, state: State, action: str) -> Dict[str, Any]:
@@ -136,16 +145,22 @@ def cmd_dispatch(ctx: Ctx) -> int:
         if now.get("state") != seen_state:
             raise GTError("%s 在此期间已变成 %s：另一个进程已经执行或改变了它，本次不执行。" % (op["id"], now.get("state")),
                           code=EXIT.conflict)
+        require_settled(current)
         _grant_for(ctx, current, op["action"])
         check_stage_gate(current)
 
-    ctx.append("operation.dispatched", {"id": op["id"], "cmd": list(args.cmd), "pid": os.getpid()}, expect=expect)
+    dispatch = ctx.append("operation.dispatched", {"id": op["id"], "cmd": list(args.cmd),
+                                                  "pid": os.getpid(), "goal_seq": state.goal_seq}, expect=expect)
     result, log = _run_logged(ctx, args.cmd, args.timeout, "%s-dispatch" % op["id"])
     verdict = "executed" if result["exit_code"] == 0 else "unknown"
     data = {"id": op["id"], "state": verdict, "exit_code": result["exit_code"], "timed_out": result["timed_out"],
             "log": ".goal-teams/evidence/%s" % log.name, "log_sha256": result["log_sha256"],
             "summary": result["summary"]}
-    ctx.append("operation.result", data, expect=ctx.expect_same_goal(ctx.goal_id()))
+    def same_dispatch(current: State) -> None:
+        now = _op(current, op["id"])
+        if now["state"] != "dispatched" or now["history"][-1]["seq"] != dispatch["seq"]:
+            raise GTError("派发已经结算，不能覆盖另一操作的结果。", code=EXIT.conflict)
+    ctx.append("operation.result", dict(data, dispatched=dispatch["seq"]), expect=same_dispatch)
     text = {"executed": "命令已执行（exit 0）；目标状态要靠回读确认：gt operation confirm %s" % op["id"],
             "unknown": "命令退出码 %d：副作用可能已发生也可能没有，结果 unknown；回读后再决定：gt operation reconcile %s -- <回读命令>" % (
                 result["exit_code"], op["id"])}[verdict]
@@ -154,6 +169,10 @@ def cmd_dispatch(ctx: Ctx) -> int:
 
 
 def _readback(ctx: Ctx, op: Dict[str, Any], argv: List[str], timeout: Optional[float], event: str) -> int:
+    if op["state"] == "dispatched":
+        launch = op["history"][-1]
+        if "goal_seq" in launch and pid_alive(launch["pid"]) is not False:
+            raise GTError("派发进程仍在运行或无法确认已经退出，暂不能回读结算。", code=EXIT.blocked)
     result, log = _run_logged(ctx, argv, timeout, "%s-readback" % op["id"])
     if result["exit_code"] == 0:
         verdict = "confirmed"
@@ -164,7 +183,10 @@ def _readback(ctx: Ctx, op: Dict[str, Any], argv: List[str], timeout: Optional[f
     data = {"id": op["id"], "verdict": verdict, "cmd": list(argv), "exit_code": result["exit_code"],
             "timed_out": result["timed_out"], "log": ".goal-teams/evidence/%s" % log.name,
             "log_sha256": result["log_sha256"], "summary": result["summary"]}
-    ctx.append(event, data, expect=ctx.expect_same_goal(ctx.goal_id()))
+    def check(current: State) -> None:
+        if _op(current, op["id"]) != op:
+            raise GTError("操作状态已变化，请重新核对。", code=EXIT.conflict)
+    ctx.append(event, data, expect=check)
     text = {"confirmed": "回读确认目标与预期一致（confirmed）",
             "failed": "回读显示目标不存在（failed）：%s" % ("可按原意图重试" if op.get("idempotency") == "retry_safe"
                                                          else "意图是 once，重做要登记新的意图"),
@@ -230,6 +252,8 @@ def pending_readbacks(state: State) -> List[Dict[str, Any]]:
 
 
 def reconcile_pending(ctx: Ctx, timeout: Optional[float]) -> List[str]:
+    from .control import require_operator
+    require_operator("gt resume --readback")
     lines: List[str] = []
     for op in pending_readbacks(ctx.state(refresh=True)):
         code = _readback(ctx, op, list(op["readback"]), timeout, "operation.reconciled")

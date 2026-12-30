@@ -6,7 +6,7 @@ consume revalidation. Context is a per-packet ceiling, not a cumulative bill.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from .util import GTError, EXIT, canonical_json, sha256_text
 
@@ -50,26 +50,40 @@ def _validate(charge: Dict[str, Any]) -> None:
         raise GTError("预算消费必须是整数。")
 
 
+def _accumulate(state: Any, row: Dict[str, Any]) -> None:
+    """Apply one debit only after verifying all three axes against its own graph."""
+    _validate(row)
+    graph = state.plan.get("graph") or {}
+    task = row["task_id"]
+    goal = state.goal or {}
+    if (row["goal_id"] != goal.get("id") or task not in graph.get("tasks", {})
+            or any(goal.get(k) != v for k, v in graph.get("goal", {}).items())
+            or row["graph_digest"] != graph.get("sha256")
+            or row["plan_revision"] != state.plan["revision"]
+            or row["plan_revision"] != graph.get("plan_revision")):
+        raise GTError("预算事件未绑定当时的冻结任务图。")
+    if row["operation"] in state.graph_operations:
+        raise GTError("预算事件重复消费：%s。" % row["operation"])
+    used = state.graph_consumed.get(task, {})
+    totals = {a: used.get(a, 0) + row["amounts"][a] for a in AXES}
+    if any(totals[a] > graph["tasks"][task]["budget"][a] for a in AXES):
+        raise GTError("任务 %s 预算耗尽。" % task)
+    state.graph_operations.add(row["operation"])
+    state.graph_consumed[task] = totals
+
+
 def status(state: Any) -> Dict[str, Any]:
     graph = state.plan.get("graph")
     if not isinstance(graph, dict):
-        return {"schema": "goal-teams/graph-budget@1", "tasks": {}, "errors": ["任务图尚未冻结"]}
-    used: Dict[str, Dict[str, int]] = {}
-    operations = set()
-    for event in state.graph_charges:
-        _validate(event)
-        if event["goal_id"] != (state.goal or {}).get("id"):
-            raise GTError("预算事件属于另一目标。")
-        if event["operation"] in operations:
-            raise GTError("预算事件重复消费：%s。" % event["operation"])
-        operations.add(event["operation"])
-        totals = used.setdefault(event["task_id"], {a: 0 for a in AXES})
-        for key in AXES:
-            totals[key] += event["amounts"][key]
+        return {"schema": "goal-teams/graph-budget@1", "tasks": {},
+                "errors": ["任务图尚未冻结"] + list(state.graph_errors)}
+    # Also support snapshots built by appending raw rows. Normal replay already indexed them.
+    for i in range(len(state.graph_operations), len(state.graph_charges)):
+        _accumulate(state, state.graph_charges[i])
     tasks = {}
     for task_id, contract in graph["tasks"].items():
         allocated = limits(contract["budget"])
-        consumed = used.get(task_id, {a: 0 for a in AXES})
+        consumed = state.graph_consumed.get(task_id, {a: 0 for a in AXES})
         remaining = {a: allocated[a] - consumed[a] for a in AXES}
         if any(n < 0 for n in remaining.values()):
             raise GTError("任务 %s 的新预算小于已消费额度；不能通过重计划抹掉历史。" % task_id)
@@ -85,9 +99,9 @@ def status(state: Any) -> Dict[str, Any]:
 def charge(state: Any, task_id: str, kind: str, operation: str) -> Dict[str, Any]:
     if kind not in ("implementation", "revalidation"):
         raise GTError("未知预算消费类型。")
-    if any(e.get("operation") == operation for e in state.graph_charges):
-        raise GTError("预算操作已经记账：%s。" % operation, code=EXIT.conflict)
     snapshot = status(state)
+    if operation in state.graph_operations:
+        raise GTError("预算操作已经记账：%s。" % operation, code=EXIT.conflict)
     if snapshot["errors"] or task_id not in snapshot["tasks"]:
         raise GTError("任务图或预算状态无效，不能启动操作。", code=EXIT.blocked)
     amounts = {"work_units": 1, "attempts": int(kind == "implementation"), "revalidations": int(kind == "revalidation")}
@@ -102,13 +116,13 @@ def charge(state: Any, task_id: str, kind: str, operation: str) -> Dict[str, Any
     return result
 
 
-def observe(state: Any, event: Dict[str, Any]) -> None:
-    """Reducer hook: a malformed or unbound charge is a completion blocker, never ignored."""
+def observe(state: Any, event: Dict[str, Any], start: Optional[Dict[str, Any]] = None, seq: int = 0) -> None:
+    """Each run pays once at launch. Replanning and interruptions never refund it."""
     try:
-        _validate(event)
-        expected = charge(state, event["task_id"], event["kind"], event["operation"])
-        if expected != event:
-            raise GTError("预算事件未绑定当时的冻结任务图。")
+        if start is not None and (not isinstance(event, dict) or start.get("task") != event.get("task_id")
+                                  or start.get("plan_revision", state.plan["revision"]) != state.plan["revision"]):
+            raise GTError("预算事件未绑定启动任务或修订。")
+        _accumulate(state, event)
         state.graph_charges.append(event)
     except (GTError, KeyError, TypeError) as exc:
-        state.graph_errors.append(str(exc))
+        state.graph_errors.append("seq %s: %s" % (seq, exc))

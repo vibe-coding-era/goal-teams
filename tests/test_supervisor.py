@@ -130,7 +130,9 @@ class SupervisorTests(unittest.TestCase):
 
     def test_overrunning_round_is_terminated_and_the_deadline_does_not_move(self):  # AC19, AC20
         # This case measures real deadlines across processes; do not freeze their UTC clock.
-        result = self.run_loop(SLEEPER, "--rounds", "3", "--minutes", "0.04", "--round-minutes", "0.04",
+        # Allow Windows time to admit the first session. It must still kill the 20s worker
+        # inside the original 10s bound and preserve the absolute deadline on restart.
+        result = self.run_loop(SLEEPER, "--rounds", "3", "--minutes", "0.1", "--round-minutes", "0.1",
                                env={"GT_NOW": ""})
         payload = json.loads(result.stdout)
         self.assertEqual(payload["outcome"], "timed_out", result.stdout)

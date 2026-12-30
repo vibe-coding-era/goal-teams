@@ -6,6 +6,7 @@ from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 from .state import State, Task
+from . import graph_contract
 from .util import GTError, md_cell, shorten
 
 STATE_PREFIX = ".goal-teams"
@@ -137,14 +138,27 @@ def link(label: str, target: str) -> str:
 
 
 # ---------------------------------------------------------------- task labels
-def state_label(state: State, task: Task, t: Dict[str, str]) -> str:
+def action_text(row: Dict[str, Any]) -> str:
+    actions = row.get("allowed_actions", [])
+    reason = "；".join(row.get("reasons", []))
+    prefix = "待冻结（执行时校验） · " if row.get("auto_freeze") else ""
+    return prefix + (", ".join(actions) if actions else reason or "—")
+
+
+def state_label(state: State, task: Task, t: Dict[str, str], rows=None) -> str:
     if task.stale:
         return t["st_stale"]
     if task.state == "blocked":
         key = "st_blocked_ext" if task.external else "st_blocked"
         return t[key].format(reason=shorten(task.reason or "?", 40))
-    if task.state == "pending" and state.is_ready(task):
-        return t["st_ready"]
+    if task.state == "pending":
+        row = (rows if rows is not None else graph_contract.readiness(state)).get(task.id, {})
+        if row.get("auto_freeze"):
+            return action_text(row) if t == TEXT["zh"] else "draft · " + ", ".join(row["allowed_actions"])
+        if "start" in row.get("allowed_actions", []):
+            return t["st_ready"] + " · " + action_text(row)
+        label = t["st_pending"] if state.plan.get("graph") else ("待冻结" if t == TEXT["zh"] else "draft")
+        return label + " · " + action_text(row)
     if task.state == "done" and not task.validator:
         return t["st_done_plain"]
     return t.get("st_" + task.state, task.state)
@@ -184,6 +198,7 @@ def board(state: State, t: Dict[str, str]) -> str:
     rows = remaining_rows(state)
     if not rows and not state.blocked():
         return head + "\n\n" + t["all_done"]
+    admissions = graph_contract.readiness(state)
     parallel = state.parallel_ids()
     lines = [head, "", t["board_head"], "|---|---|---|---|"]
     for task, is_sub in rows:
@@ -191,12 +206,12 @@ def board(state: State, t: Dict[str, str]) -> str:
         member = "`%s`%s" % (owner, t["parallel"] if task.id in parallel else "")
         if is_sub:
             name = "↳ %s" % md_cell(task.title)
-            progress = state_label(state, task, t)
+            progress = state_label(state, task, t, admissions)
             priority = ""
         else:
             name = "**%s**" % md_cell(task.title)
             kids = state.children(task.id)
-            label = state_label(state, task, t)
+            label = state_label(state, task, t, admissions)
             progress = t["parent_progress"].format(state=label, done=sum(1 for k in kids if k.complete),
                                                    total=len(kids)) if kids else label
             priority = task.priority
@@ -344,6 +359,15 @@ def improvements(state: State, t: Dict[str, str]) -> str:
     return t["improve"] + "\n" + "\n".join("- %s" % a for a in actions[:3])
 
 
+def _outcome(state, outcome, t, broken):
+    key = {"achieved": "outcome_achieved", "blocked": "outcome_blocked", "user_stopped": "outcome_user"}.get(
+        outcome, "outcome_stopped")
+    line = t["outcome_broken"].format(reason=broken) if key == "outcome_achieved" and broken else t[key]
+    if key == "outcome_achieved" and state.retired:
+        line += t["outcome_retired"].format(ids=", ".join(sorted(state.retired)))
+    return line
+
+
 def report(state: State, config: Dict[str, Any], lang: str, web: Optional[str], summary: Optional[str],
            task_text: Optional[str], members_text: Optional[str], next_text: Optional[str],
            extra_warnings: List[str], oos: Optional[int] = None,
@@ -368,7 +392,7 @@ def report(state: State, config: Dict[str, Any], lang: str, web: Optional[str], 
         if counts["subtasks_total"] else ""
     progress = t["progress_text"].format(n=round_number, m=max(state.estimate, round_number),
                                          a=counts["tasks_done"], b=counts["tasks_total"], subs=subs)
-    stopped = bool(decision and decision.get("decision") == "stop")
+    stopped = bool(decision and decision.get("decision") == "stop") or goal.get("status") == "stopped"
     nxt = next_text or (decision or {}).get("next")
     if not nxt:
         warnings.append(t["w_no_next"])
@@ -376,12 +400,8 @@ def report(state: State, config: Dict[str, Any], lang: str, web: Optional[str], 
     result_parts = [summary or t["summary_missing"],
                     dashboard(state, config, lang, web, round_number, decision, oos)]
     if stopped:
-        outcome = (decision or {}).get("outcome") or "stopped"
-        key = {"achieved": "outcome_achieved", "blocked": "outcome_blocked", "user_stopped": "outcome_user"}.get(
-            outcome, "outcome_stopped")
-        line = t["outcome_broken"].format(reason=broken) if key == "outcome_achieved" and broken else t[key]
-        if key == "outcome_achieved" and state.retired:
-            line += t["outcome_retired"].format(ids=", ".join(sorted(state.retired)))
+        outcome = goal.get("outcome") or (decision or {}).get("outcome") or "stopped"
+        line = _outcome(state, outcome, t, broken)
         result_parts.append(line)
         result_parts.append(improvements(state, t))
     if warnings:
@@ -435,6 +455,7 @@ def tasklist_md(state: State, config: Dict[str, Any]) -> str:
     out.append("## 任务\n")
     out.append("| ID | 任务 | 父任务 | 负责 | 验证 | 依赖 | 状态 | 验收标准 | 证据 | 评审 |")
     out.append("|---|---|---|---|---|---|---|---|---|---|")
+    admissions = graph_contract.readiness(state)
     for task in state.tasks.values():
         evidence = [r["id"] for r in state.receipts_of(task.id) if r.get("type") != "diff"]
         review = task.reviews[-1] if task.reviews else None
@@ -442,7 +463,7 @@ def tasklist_md(state: State, config: Dict[str, Any]) -> str:
             if review else ""
         out.append("| %s |" % " | ".join(md_cell(x) for x in [
             task.id, task.title, task.parent or "", task.owner or "", task.validator or "",
-            ",".join(task.deps), state_label(state, task, t), task.accept or "",
+            ",".join(task.deps), state_label(state, task, t, admissions), task.accept or "",
             ", ".join(evidence[-6:]), review_text]))
     blocked = state.blocked()
     if blocked:
@@ -524,7 +545,12 @@ def packet(state: State, task: Task, gt_command: str, root: str, member: Optiona
     who = member or task.owner or "<你的成员名>"
     names = {"test": "写测试", "red": "记录 Red", "impl": "实现", "green": "记录 Green", "review": "评审"}
     lines = ["## Goal Teams 任务包：%s · %s%s" % (task.id, task.title, "（%s）" % names[phase] if phase else ""), ""]
+    admissions = graph_contract.readiness(state)
     lines.append("- 目标：%s" % (goal.get("title") or "?"))
+    row = admissions.get(task.id, {})
+    lines.append("- 当前动作：%s" % action_text(row))
+    if not row.get("allowed_actions"):
+        lines.append("- 仅供核对，不能据此启动执行。")
     lines.append("- 你的身份：%s（记录证据时加 `--as %s`）" % (who, who))
     lines.append("- gt：`%s`（在项目根目录运行：`%s`）" % (gt_command, root))
     if phase in ("red", "green", "review"):
@@ -536,7 +562,7 @@ def packet(state: State, task: Task, gt_command: str, root: str, member: Optiona
         lines.append("- 锁定范围（只改这些）：%s" % (", ".join("`%s`" % s for s in task.scopes) or "未设定——先问 Goal Lead"))
     lines.append("- 其余路径只读；`.goal-teams/` 只通过 gt 修改")
     if task.deps:
-        lines.append("- 依赖：%s" % "、".join("%s（%s）" % (d, state_label(state, state.tasks[d], TEXT["zh"]))
+        lines.append("- 依赖：%s" % "、".join("%s（%s）" % (d, state_label(state, state.tasks[d], TEXT["zh"], admissions))
                                           for d in task.deps if d in state.tasks))
     lines.append("- 验收标准：%s" % (task.accept or "未设定——先问 Goal Lead"))
     if task.exit:
@@ -587,7 +613,7 @@ def packet(state: State, task: Task, gt_command: str, root: str, member: Optiona
     return "\n".join(lines) + "\n"
 
 
-# ---------------------------------------------------------------- V2.95: brief report and resume pack
+# ---------------------------------------------------------------- brief report and resume pack
 STATUS_LABEL = {
     "zh": {"achieved": "达成", "review_required": "待评审", "acceptance_required": "待验收", "blocked": "阻塞",
            "unverified": "未闭合", "no_goal": "没有目标"},
@@ -611,17 +637,21 @@ def brief_report(state: State, config: Dict[str, Any], lang: str, result: Any, s
     lines = [head, ""]
     lines.append("%s：%s（%s）" % ("目标" if zh else "Goal", goal.get("title") or "?", label) if zh else
                  "%s: %s (%s)" % ("Goal", goal.get("title") or "?", label))
+    if zh:
+        lines.append("工程检查%s。%s" % ("通过" if result.engineering_passed else "未通过",
+                     "业务标准通过 %d/%d。" % (len([c for c in result.criteria if c["status"] == "passed"]),
+                                           len(result.criteria)) if result.criteria else "未声明业务验收。"))
+    else:
+        lines.append("Engineering checks %s. %s" % ("passed" if result.engineering_passed else "incomplete",
+                     "%d/%d business criteria passed." % (len([c for c in result.criteria if c["status"] == "passed"]),
+                                           len(result.criteria)) if result.criteria else "No business criteria declared."))
     if summary:
         lines.append(summary)
     t = tr(lang)
     stopped = bool(decision and decision.get("decision") == "stop") or goal.get("status") == "stopped"
     if stopped:
         outcome = goal.get("outcome") or (decision or {}).get("outcome") or "stopped"
-        key = {"achieved": "outcome_achieved", "blocked": "outcome_blocked", "user_stopped": "outcome_user"}.get(
-            outcome, "outcome_stopped")
-        line = t["outcome_broken"].format(reason=broken) if key == "outcome_achieved" and broken else t[key]
-        if key == "outcome_achieved" and state.retired:
-            line += t["outcome_retired"].format(ids=", ".join(sorted(state.retired)))
+        line = _outcome(state, outcome, t, broken)
         lines.append(line)
         lines.append(improvements(state, t))
     elif broken:
@@ -634,8 +664,8 @@ def brief_report(state: State, config: Dict[str, Any], lang: str, result: Any, s
     for item in result.passes:
         lines.append("- ✔ %s" % item)
     for row in result.criteria:
-        if row["status"] == "passed":
-            continue
+        lines.append("- %s %s · %s" % (row["id"], row["text"], row["status"]))
+    lines.append("- " + " · ".join("%s=%s" % pair for pair in result.axes.items()))
     tdd_ok = sum(1 for r in state.receipts.values() if r.get("type") == "tdd.green" and r.get("outcome") == "green_ok")
     runs = [r for r in state.receipts.values() if r.get("type") == "run" and not r.get("invalid")]
     lines.append("- %s：Red→Green %d · %s %d/%d · %s %s" % (
@@ -683,9 +713,10 @@ def resume(state: State, project: Any, result: Any, max_bytes: int = 12000) -> D
     the memory file, each tagged with its source. Nothing here is an instruction."""
     goal = state.goal or {}
     sections: "OrderedDict[str, List[str]]" = OrderedDict()
+    admissions = graph_contract.readiness(state)
     done = ["%s %s（%s，评审 %s）" % (t.id, _clip(t.title, 60), t.state,
                                     (t.reviews[-1].get("by") if t.reviews else "—")) for t in state.active_tasks()
-            if t.state == "accepted" or (t.state == "done" and not t.validator)]
+            if state.fully_complete(t) and admissions.get(t.id, {}).get("satisfied")]
     _, closed = state._failure_closures()
     done += ["%s 的失败由 %s 关闭（%s/%s）" % (f["id"], p["id"], f.get("kind"), f.get("name") or "-") for f, p in closed]
     sections["已解决问题"] = done or ["（无）"]

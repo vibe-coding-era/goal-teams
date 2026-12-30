@@ -3,6 +3,7 @@
 ## 结果
 
 目标：购物车折扣计算修复（未闭合）
+工程检查未通过。业务标准通过 0/2。
 补充了折扣边界测试并通过评审；Red 已确认当前实现把折扣当作金额相减。实现尚未开始，README 未更新。
 任务：0/2（子任务 1/2） · 轮次 1/2 · evidence_mode=tracked
 
@@ -11,6 +12,9 @@
 - ✔ 账本完整性：通过
 - ✔ 计划 r1：4 个任务，依赖与验收标准完整
 - ✔ 改动都在锁定范围内（1 个文件）
+- C1 total() 按百分比折扣计算，并拒绝 0–100 之外的折扣 · not_run
+- C2 README 写明折扣参数 · not_run
+- engineering=failed · runtime=not_run · business=not_run · release=not_run · install=not_run
 - 回执：Red→Green 0 · 检查通过 0/0 · 链头 一致
 - 门禁：integrity=passed · task_graph=passed · interrupted_runs=passed · plan=passed · tdd=failed · affected=not_run · review=not_run · scope=passed · audit=not_required · e2e=not_required · visual=not_required · agent_eval=not_required · security=not_required · criteria=passed · acceptance=not_run · operations=not_required · regression=not_required · build=not_required · readback=not_required
 - 保证等级：correlated_reviewer

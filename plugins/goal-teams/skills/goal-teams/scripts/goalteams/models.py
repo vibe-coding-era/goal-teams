@@ -13,8 +13,8 @@ from typing import Any, Dict, List, Optional
 #   self                  the implementer looked at its own work (``--self``)
 #   self_reported         the session wrote down a claim about an outside actor ("the user said OK")
 #   correlated_reviewer   another member or session of the same model family reviewed it
-#   host_verified_actor   the host's own approval record names the actor (not available in V2.95)
-#   external_independent  a record from outside the session (not available in V2.95)
+#   host_verified_actor   the host's own approval record names the actor (not available locally)
+#   external_independent  a record from outside the session (not available locally)
 ASSURANCE = ("self", "self_reported", "correlated_reviewer", "host_verified_actor", "external_independent")
 
 # States a Red can be in (GT-TEST-RED-STATES): only red_verified counts as valid TDD evidence.
@@ -85,8 +85,7 @@ class Task:
 SPEC_FIELDS = ("accept", "exit", "validator", "owner", "deps", "scopes", "kind", "tdd", "artifacts", "parent",
                "budget", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition")
 # Task fields a plan file or ``gt task add`` may set.
-TASK_INPUT_FIELDS = ("id", "title", "parent", "owner", "validator", "deps", "priority", "scopes", "accept", "exit",
-                     "budget", "tdd", "kind", "artifacts", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition", "release_stage")
+TASK_INPUT_FIELDS = ("id", "title", "priority") + SPEC_FIELDS + ("release_stage",)
 
 
 @dataclass

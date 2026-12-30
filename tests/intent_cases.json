@@ -1,0 +1,154 @@
+{
+  "oracle": {
+    "M": [
+      "月份必须为 12",
+      "month",
+      0
+    ],
+    "Y": [
+      "年份必须为 2026",
+      "year",
+      7
+    ],
+    "H": [
+      "编辑签字",
+      null,
+      null
+    ],
+    "X": [
+      "十二月是第 12 个月",
+      "month",
+      0
+    ]
+  },
+  "cases": [
+    {
+      "id": "new_month",
+      "items": "M",
+      "valid": true
+    },
+    {
+      "id": "new_year",
+      "items": "Y",
+      "valid": true
+    },
+    {
+      "id": "new_manual",
+      "items": "H",
+      "valid": true
+    },
+    {
+      "id": "new_duplicate",
+      "items": "MX",
+      "valid": true
+    },
+    {
+      "id": "new_multi",
+      "items": "MY",
+      "valid": true
+    },
+    {
+      "id": "new_manual_tail",
+      "items": "MH",
+      "valid": true
+    },
+    {
+      "id": "new_all",
+      "items": "MYH",
+      "valid": true
+    },
+    {
+      "id": "new_reversed",
+      "items": "YM",
+      "valid": true
+    },
+    {
+      "id": "new_year_last",
+      "items": "MXY",
+      "valid": true
+    },
+    {
+      "id": "new_blank",
+      "items": "M",
+      "valid": false
+    },
+    {
+      "id": "new_surplus",
+      "items": "M",
+      "valid": false
+    },
+    {
+      "id": "append_month",
+      "items": "M",
+      "valid": true
+    },
+    {
+      "id": "append_year",
+      "items": "Y",
+      "valid": true
+    },
+    {
+      "id": "append_manual",
+      "items": "H",
+      "valid": true
+    },
+    {
+      "id": "append_duplicate",
+      "items": "MX",
+      "valid": true
+    },
+    {
+      "id": "append_multi",
+      "items": "MY",
+      "valid": true
+    },
+    {
+      "id": "append_manual_tail",
+      "items": "MH",
+      "valid": true
+    },
+    {
+      "id": "append_all",
+      "items": "MYH",
+      "valid": true
+    },
+    {
+      "id": "append_reversed",
+      "items": "YM",
+      "valid": true
+    },
+    {
+      "id": "append_year_last",
+      "items": "MXY",
+      "valid": true
+    },
+    {
+      "id": "append_blank",
+      "items": "M",
+      "valid": false
+    },
+    {
+      "id": "append_surplus",
+      "items": "M",
+      "valid": false
+    },
+    {
+      "id": "edit_explicit_change",
+      "items": "Y",
+      "valid": true,
+      "legacy": "reject_or_bind"
+    },
+    {
+      "id": "edit_cosmetic",
+      "items": "X",
+      "valid": false,
+      "legacy": "inherit_month"
+    },
+    {
+      "id": "edit_text_only_change",
+      "items": "Y",
+      "valid": false,
+      "scored": false
+    }
+  ]
+}

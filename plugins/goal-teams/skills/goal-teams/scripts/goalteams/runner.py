@@ -17,6 +17,14 @@ from .util import GTError, now_iso, sha256_file
 TAIL_LINES = 40
 
 
+class BoundedTimeout(float):
+    """A timeout accepted by host adapters, refreshed immediately before launch."""
+    def __new__(cls, seconds, remaining):
+        value = super().__new__(cls, seconds)
+        value.remaining = remaining
+        return value
+
+
 def _resolve(argv: List[str]) -> List[str]:
     if not argv:
         raise GTError("缺少要运行的命令。", hint="在 -- 之后写命令，例如：gt run T1 --kind affected -- python -m pytest -q")
@@ -66,9 +74,23 @@ def execute(argv: List[str], cwd: Path, log_path: Path, timeout: Optional[float]
         log.write(header.encode("utf-8"))
         log.flush()
         try:
+            if isinstance(timeout, BoundedTimeout):
+                timeout = min(float(timeout), timeout.remaining())
+            binding = full_env if full_env is not None else os.environ
+            if binding.get("GT_SUBSESSION") and binding.get("GT_LOOP_END"):
+                import datetime
+                wall = datetime.datetime.fromisoformat(binding["GT_LOOP_DEADLINE"].rstrip("Z"))
+                now = datetime.datetime.fromisoformat(now_iso().rstrip("Z"))
+                left = min(float(binding["GT_LOOP_END"]) - time.monotonic(), (wall - now).total_seconds())
+                timeout = min(left, timeout) if timeout is not None else left
+            if timeout is not None and timeout <= 0:
+                raise subprocess.TimeoutExpired(resolved, 0)
             proc = subprocess.Popen(resolved, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT,
                                     stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                                     env=full_env, **group)
+        except subprocess.TimeoutExpired:
+            proc, exit_code, timed_out = None, 124, True
+            log.write(b"[gt] deadline reached before launch\n")
         except FileNotFoundError:
             proc = None
             exit_code = 127

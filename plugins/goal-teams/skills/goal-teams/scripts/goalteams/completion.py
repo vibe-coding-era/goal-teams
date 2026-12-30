@@ -44,15 +44,29 @@ def item_digest(text: str) -> str:
     return sha256_text(text or "")
 
 
+def _bound_start(state, receipt):
+    if "goal_seq" not in receipt:  # earlier readers did not record cwd or item on start
+        return True
+    start = state.run_starts.get(receipt.get("started"))
+    keys = ("project_id", "goal", "goal_seq", "binding_seq", "criterion_digest", "cmd", "cwd",
+            "name", "kind", "task", "epoch")
+    return (bool(start) and all(start.get(key) == receipt.get(key) for key in keys)
+            and bool(receipt.get("cwd")) and receipt.get("task") is None)
+
+
 def criterion_status(snapshot: Snapshot, criterion: Dict[str, Any]) -> Tuple[str, str, Optional[str]]:
     """``(status, detail, assurance)`` of one done criterion on this snapshot."""
     state = snapshot.state
     cid, text = criterion["id"], criterion.get("text") or ""
+    if cid in state.suspect_criteria:
+        return "needs_confirmation", "%s 待核对：%s，请显式重认。" % (cid, state.suspect_criteria[cid]), None
     if criterion.get("check"):
         # only a command run of exactly this criterion's --check, made for this criterion text, counts
         runs = [r for r in state.criterion_runs(cid) if not r.get("manual")
                 and list(r.get("cmd") or []) == list(criterion["check"])
-                and r.get("criterion_digest") == item_digest(text)]
+                and r.get("criterion_digest") == item_digest(text)
+                and ("goal_seq" not in r or (r.get("project_id") and r["project_id"] == snapshot.goal.get("project_id")))
+                and _bound_start(state, r)]
         if not runs:
             return "not_run", "%s：还没有运行 --check 命令（gt finish 会运行）" % cid, None
         last = runs[-1]
@@ -63,23 +77,28 @@ def criterion_status(snapshot: Snapshot, criterion: Dict[str, Any]) -> Tuple[str
         return "passed", "%s：--check 通过（%s）" % (cid, last["id"]), "command"
     accepted = state.latest_acceptance(cid)
     if accepted is None:
+        if any(a.get("item") == cid for a in state.acceptances):
+            return "stale", "%s 的验收已过期：完成标准发生变化。" % cid, None
         return "not_run", "%s：缺少验收（gt goal accept --item %s --result pass --quote \"<用户原话>\"）" % (cid, cid), None
+    if "goal_seq" in accepted and (not accepted.get("project_id")
+                                   or accepted["project_id"] != snapshot.goal.get("project_id")):
+        return "stale", "%s：人工验收与项目不匹配" % cid, None
     binds = accepted.get("binds") or {}
-    level = accepted.get("assurance") or "self_reported"
+    level = "self_reported"
     if accepted.get("result") != "pass":
         return "failed", "%s：验收未通过：%s" % (cid, accepted.get("quote") or ""), level
-    if binds.get("item_digest") and binds["item_digest"] != item_digest(text):
+    if binds.get("item_digest") != item_digest(text):
         return "stale", "%s 的验收已过期：完成标准文本已修改，需重新验收" % cid, level
-    if binds.get("source_digest") and binds["source_digest"] != snapshot.source_digest:
+    if binds.get("source_digest") != snapshot.source_digest:
         return "stale", "%s 的验收已过期：验收后源码有变化，需重新验收" % cid, level
     return "passed", "%s：人工验收通过（assurance=%s）" % (cid, level), level
 
 
-def _task_review(task: Task, gate: GateRule) -> Tuple[str, Optional[str], Optional[str]]:
+def _task_review(task: Task, gate: GateRule, required: bool = False) -> Tuple[str, Optional[str], Optional[str]]:
     """``(status, reason, assurance)`` of the review requirement of one task."""
     passing = task.reviews[-1] if task.reviews and task.reviews[-1].get("verdict") == "pass" else None
     level = review_assurance(passing) if passing else None
-    needs_review = bool(task.validator) or (gate.min_assurance or "self") != "self"
+    needs_review = required or bool(task.validator) or (gate.min_assurance or "self") != "self"
     if not needs_review:
         return ("not_required", None, level or "self")
     if passing is None:
@@ -109,7 +128,13 @@ def _task_reasons(snapshot: Snapshot, task: Task, gates: Dict[str, GateRule]) ->
         return ["%s 阻塞：%s%s" % (task.id, task.reason or "", "（外部）" if task.external else "")], info
     if task.state not in ("done", "accepted"):
         reasons.append("%s 未完成（%s）" % (task.id, task.state))
-    status, reason, level = _task_review(task, gates["review"])
+    contract = (state.plan.get("graph") or {}).get("tasks", {}).get(task.id, {})
+    required = (contract.get("exit_condition") or task.exit_condition or {}).get("required_receipt_types", [])
+    status, reason, level = _task_review(task, gates["review"], "review" in required)
+    if status == "not_required" and task.state == "accepted" and not task.complete and contract:
+        # An optional stale review cannot exempt the task from non-review exits.
+        from dataclasses import replace
+        reasons.extend(graph_contract.exit_problems(state, replace(task, state="done")))
     info["review"] = {"status": status, "assurance": level}
     if reason:
         reasons.append(reason)
@@ -148,6 +173,9 @@ def _axes(snapshot: Snapshot) -> Dict[str, str]:
             out[kind] = "not_run"
         elif not runs[-1].get("passed"):
             out[kind] = "failed"
+        elif not graph_contract.release_evidence(state, runs[-1]):
+            op = state.operations.get(runs[-1].get("release_probe")) or {}
+            out[kind] = "failed" if op.get("state") == "failed" else "not_run"
         else:
             out[kind] = "passed" if runs[-1].get("source_digest") == snapshot.source_digest else "stale"
     return out
@@ -157,7 +185,8 @@ def _runs(snapshot: Snapshot, kind: str, digest_field: str = "source_digest") ->
     state = snapshot.state
     current = snapshot.source_digest if digest_field == "source_digest" else snapshot.code_digest
     return [r for r in state.receipts.values() if r.get("type") == "run" and r.get("kind") == kind
-            and r.get("passed") and r.get(digest_field) == current and r.get("id") not in state.retired]
+            and r.get("passed") and r.get(digest_field) == current and r.get("id") not in state.retired
+            and graph_contract.release_evidence(state, r)]
 
 
 def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,
@@ -284,6 +313,8 @@ def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,
         notes.append("自评通过（同一 Agent 复核自己的产出，不是独立验证）：%s。要求独立评审：gt config set "
                      "require_independent_review true" % ", ".join(self_reviewed))
     for receipt in state.open_failures():
+        if receipt.get("kind") == "acceptance" and receipt not in state.criterion_runs(receipt.get("name")):
+            continue
         reasons.append("检查未通过：%s（%s/%s，任务 %s）" % (receipt["id"], receipt.get("kind"),
                                                        receipt.get("name") or "-", receipt.get("task") or "-"))
     for failed, passed in state.flaky():

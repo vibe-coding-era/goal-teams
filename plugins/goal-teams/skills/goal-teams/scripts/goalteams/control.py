@@ -11,6 +11,8 @@ operator sets the control snapshot (``gt control set``).
 from __future__ import annotations
 
 import os
+import math
+import time
 from typing import Any, Dict, Tuple
 
 from .context import Ctx, out
@@ -135,3 +137,34 @@ def cmd_control_reject(ctx: Ctx) -> int:
 def guard_subsession_write(what: str) -> None:
     """Called by the commands a sub-session must not run directly (auth grant, criteria edits, config)."""
     require_operator(what)
+
+
+def project_binding(project):
+    # Independent local projects can share a remote and a directory basename.
+    identity = ((project.manifest() or {}).get("project") or {}).get("id")
+    if not identity:
+        raise GTError("缺少派发项目标识。", code=EXIT.conflict)
+    return {"GT_LOOP_PROJECT": identity, "GT_LOOP_ROOT": str(project.root.resolve())}
+
+
+def require_dispatch(state: State, stamp: str = "", project=None) -> None:
+    """Match the dispatched instance, not just a possibly reused task or goal name."""
+    if not in_subsession():
+        return
+    from .util import now_iso
+    goal, lease = state.goal or {}, state.lease or {}
+    try:
+        end = float(os.environ.get("GT_LOOP_END", "0"))
+    except ValueError:
+        end = 0
+    if (goal.get("status") != "active" or lease.get("status") != "active"
+            or not math.isfinite(end) or time.monotonic() >= end
+            or not os.getenv("GT_LOOP_PROJECT") or not os.getenv("GT_LOOP_ROOT")
+            or (project is not None and any(os.getenv(k) != v for k, v in project_binding(project).items()))
+            or os.getenv("GT_LOOP_DEADLINE") != lease.get("deadline_at")
+            or not goal.get("id") or not state.goal_seq or not lease.get("epoch")
+            or os.getenv("GT_LOOP_GOAL") != goal["id"]
+            or os.getenv("GT_LOOP_GOAL_SEQ") != str(state.goal_seq)
+            or os.getenv("GT_LOOP_EPOCH") != str(lease["epoch"])
+            or (stamp or now_iso()) >= (lease.get("deadline_at") or "")):
+        raise GTError("子会话缺少有效的目标或租约绑定，请由监督器重新派发。", code=EXIT.conflict)

@@ -208,7 +208,7 @@ def main(argv: List[str] = None) -> int:
             stale.append(rel)
             if not args.check:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8", newline="\n")
+                path.write_bytes(text.encode("utf-8"))
     if args.check:
         if stale:
             print("examples out of date: %s (run python3 tools/make_examples.py)" % ", ".join(stale))
