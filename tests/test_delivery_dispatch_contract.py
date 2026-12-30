@@ -55,7 +55,9 @@ class Managed(unittest.TestCase):
             self.start("next")
         with self.assertRaises(GTError):
             self.start("read", "goal_reviewer", ["investigate"], resources=["db"])
-        read = self.start("read", "goal_reviewer", ["investigate"])
+        read = dispatch_cli.start(self.ctx(), dict(key="read", member="goal_reviewer", task="T1",
+                                                    host="codex", actions=["investigate"]),
+                                  host_facts={"immutable_snapshot": "a" * 64})
         self.record(read, "returned", "instance-B")
         with self.assertRaises(GTError):
             self.record(row, "stopped")
@@ -129,6 +131,8 @@ class Managed(unittest.TestCase):
         self.repo.ok("run", "T1", "--kind", "affected", "--", sys.executable, "-c", "pass")
         self.repo.ok("task", "done", "T1")
         row = self.start("check", "goal_reviewer", ["review"])
+        if row["requested"] != "inherit":
+            dispatch_cli.submit(self.ctx(), row, lambda *_: None)
         self.record(row, "returned")
         return row
 

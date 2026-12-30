@@ -15,7 +15,8 @@ REQUEST = {"key", "task", "host", "member", "actions", "entry", "purpose", "reso
            "retry_of", "model", "provider", "effort", "exclusive", "cross_domain",
            "requires_actual", "deadline_at", "mode", "critical", "visual", "fixed_assertion",
            "graph_digest", "revision", "goal_seq", "upstream"}
-CHANGE = {"task", "constraints", "reason", "deadline_at", "pause", "deny", "pilot", "reserve"}
+CHANGE = {"task", "constraints", "reason", "deadline_at", "pause", "deny", "pilot", "reserve",
+          "lift_deny", "clear_actions"}
 RULE = {"source", "task", "member", "action", "actions", "host", "model", "models", "provider", "effort",
         "preference", "requires_actual", "exclusive", "require_member"}
 FACT = {"kind", "instance", "payload_sha256", "evidence", "reason", "addresses",
@@ -63,11 +64,38 @@ def amend(ctx, change):
                 and set(actions) <= d.ACTIONS and ("actions" not in rule or actions), "指定动作无效。")
         require(all(type(rule.get(k, False)) is bool for k in ("preference", "requires_actual",
                                                                "exclusive", "require_member")), "约束开关须为布尔值。")
+        require(not rule.get("require_member") or (actions and rule.get("member")),
+                "明确分工需指定成员及动作。")
+        if "member" in rule:
+            from .selection import targets
+            targets(rule["member"])
         require("audit" not in actions or task == GOAL, "终审只能登记在目标上。")
     if "pilot" in change or "reserve" in change:
         require(task == GOAL and type(change.get("reserve", 0)) is int and change.get("reserve", 0) >= 0,
                 "试点名额必须是目标级非负整数。")
         require(not state.dispatches, "开始后不得改变试点分组或预留。")
+
+    # Store complete lists for replay. Unrelated additions must never cancel an instruction.
+    prior = state.dispatch_constraints.get(task, {})
+    change = dict(change)
+    lift, clear = change.pop("lift_deny", []), change.pop("clear_actions", [])
+    require(d._words(lift) and set(lift) <= set(prior.get("deny", []))
+            and not set(lift).intersection(change.get("deny", [])), "撤销禁令必须指向当前禁令。")
+    require(d._words(clear) and set(clear) <= d.ACTIONS, "撤销的动作无效。")
+    if lift or "deny" in change:
+        change["deny"] = sorted((set(prior.get("deny", [])) - set(lift)) | set(change.get("deny", [])))
+    if clear or "constraints" in change:
+        merged = []
+        for rule in prior.get("constraints", []):
+            actions = set(rule.get("actions") or ([rule["action"]] if "action" in rule else d.ACTIONS))
+            if actions.intersection(clear):
+                if not actions.difference(clear):
+                    continue
+                rule = dict(rule, actions=sorted(actions.difference(clear)))
+                rule.pop("action", None)
+            merged.append(rule)
+        merged.extend(r for r in rules if r not in merged)
+        change["constraints"] = merged
 
     def check(current):
         require(current.dispatch_constraints.get(task) == state.dispatch_constraints.get(task),
@@ -79,12 +107,62 @@ def amend(ctx, change):
                       expect=check)["data"]
 
 
+def _pilot_remaining(state, rows, request):
+    """Lower bound after this submission. Count hard splits without loading other role bodies."""
+    from . import packets, selection
+    active = LIVE + ("returned", "signed")
+    covered = {(r["task"], a) for r in rows if r["state"] in active and not r.get("disputed")
+               and r["revision"] == d.revision(state, r["task"]) and r["graph_digest"] == d._graph(state)
+               for a in r["actions"]}
+    covered.update((request["task"], a) for a in request["actions"])
+    audit = ((state.goal.get("gates") or {}).get("audit") or {}).get("required")
+    work = reviews = 0
+    for t in state.active_tasks():
+        rules = [c for limit in d._constraints(state, t.id) for c in limit.get("constraints", [])
+                 if not c.get("preference") or any(c.get(k) for k in ("require_member", "requires_actual", "exclusive"))]
+        needed = {a for c in rules if not c.get("member") or c.get("require_member")
+                  or t.owner in selection.targets(c["member"]) for a in c.get("actions", [c.get("action")])}
+        audit = audit or "audit" in needed
+        if t.complete:
+            continue
+        reviews += int((t.validator or "review" in needed) and (t.id, "review") not in covered)
+        if t.delivery_kind:
+            continue
+        previous, group = None, []
+        for a in (*packets.TDD, "test", "run", "investigate"):
+            if a not in needed or (t.id, a) in covered:
+                previous = None
+                continue
+            current = [c for c in rules if c.get("action", a) == a and a in c.get("actions", [a])
+                       and (not c.get("member") or c.get("require_member") or t.owner in selection.targets(c["member"]))]
+            members = [selection.targets(c["member"]) for c in current if c.get("require_member") and c.get("member")]
+            role = members[0] if members else (t.owner,)
+            current = [c for c in current if not c.get("preference") or c.get("requires_actual") or c.get("exclusive")]
+            hosts = {selection._host(c["host"]) for c in current if "host" in c}
+            require(len(hosts) <= 1, "同一动作指定的入口冲突。")
+            host = next(iter(hosts), request["host"])
+            aliases = request.get("aliases", {}) if host == request["host"] else {}
+            require(selection._combine(current, host, aliases) is not None, "同一动作指定的配置冲突。")
+            unit = (role, host)
+            if (a not in packets.TDD or previous != unit or request.get("step_control") is False
+                    or selection._combine(group + current, host, aliases) is None):
+                work += 1
+                group = []
+            previous, group = unit, group + current
+    reviews += int(bool(audit) and (GOAL, "audit") not in covered)
+    return work, reviews
+
+
 def _reserve(state, task, request, writing):
     """Submission quota is its own axis. Real commands still debit task WU atomically."""
     rows = list(state.dispatches.values())
     review = request["actions"][0] in SIGN
-    d._holds(state, writing, request.get("resources", ()))
-    require(not writing or not state.running, "当前工作区仍有命令在途。")
+    snapshot = request.get("immutable_snapshot")
+    if snapshot is not None:
+        require(not writing and isinstance(snapshot, str) and len(snapshot) == 64 and
+                all(c in "0123456789abcdef" for c in snapshot), "只读快照证明无效。")
+    d._holds(state, writing, request.get("resources", ()), immutable_snapshot=snapshot)
+    require(not state.running or snapshot and not request.get("resources"), "当前工作区仍有命令在途。")
     scope = sorted(state.tasks[task].scopes) if task != GOAL else [GOAL]
     prior = [x for x in rows if (x["task"] == task or scope and x["scope"] == scope)
              and set(x["actions"]).intersection(request["actions"])]
@@ -104,14 +182,10 @@ def _reserve(state, task, request, writing):
         if retry:
             require(not any(r.get("retry_of") for r in prior), "该动作已自动重派一次。")
         used = sum(r["state"] != "unsent" for r in rows)
-        reserved = sum(not t.complete and bool(t.validator) and not any(
-            x["task"] == t.id and "review" in x["actions"] and x["state"] in LIVE + ("returned", "signed")
-            for x in rows) for t in state.active_tasks())
-        audit = bool(((state.goal.get("gates") or {}).get("audit") or {}).get("required"))
-        reserved += int(audit and not any(r["task"] == GOAL and r["state"] in LIVE + ("returned", "signed")
-                                          for r in rows))
-        explicit = max(0, rule.get("reserve", 0) - sum(x["actions"][0] in SIGN and x["state"] != "unsent" for x in rows))
-        require(used + 1 + max(0, max(reserved, explicit) - int(review)) <= 8, "试点无法容纳当前步骤与必要复核。")
+        work, reviews = _pilot_remaining(state, rows, request)
+        explicit = rule.get("reserve", 0) - int(review) - sum(
+            x["actions"][0] in SIGN and x["state"] != "unsent" for x in rows)
+        require(used + 1 + work + max(reviews, explicit) <= 8, "试点无法容纳硬指定步骤与必要复核，请保留分配并回退。")
     return scope
 
 
@@ -160,7 +234,7 @@ def _admit(ctx, state, request, facts, ident):
             left = graph_budget.status(state)["tasks"][task]["remaining"]
             require(left["work_units"] >= commands and left["revalidations"] >= commands - int(charge == "implementation"),
                     "剩余额度不足以执行全部命令。")
-    scope = _reserve(state, task, request, writing)
+    scope = _reserve(state, task, effective, writing)
     deadline = min((x for x in (request.get("deadline_at"), d._deadline(state, task)) if x), default=None)
     require(not deadline or now_iso() < deadline, "请求已到期。")
     identity = d._identity(ctx, state)
@@ -170,6 +244,8 @@ def _admit(ctx, state, request, facts, ident):
                    purpose=request.get("purpose", actions[0]), upstream=request.get("upstream", []),
                    resources=request.get("resources", []), retry_of=request.get("retry_of"),
                    writing=writing, scope=scope, **identity)
+    if facts.get("immutable_snapshot"):
+        binding["immutable_snapshot"] = facts["immutable_snapshot"]
     binding["snapshot"] = d._review_stamp(ctx, state, task)
     # The text contains only a digest for the machine-local identity; no raw session handles.
     prompt = packets.payload(ctx, state, effective, choice, ident)
@@ -232,7 +308,7 @@ def record(ctx, ident, facts, *, verified=False, once=False):
     for f in items:
         _subset(f, FACT)
         require(isinstance(f.get("kind"), str), "缺少派发事实类型。")
-        require(f.get("kind") != "submitted" or verified, "只能由受控发送入口声明提交。")
+        require(f.get("kind") not in ("sending", "submitted") or verified, "只能由受控发送入口声明提交。")
     records = [dict(f, verified=verified) for f in items]
     data = {"id": ident, "goal_seq": ctx.state().goal_seq, "facts": records}
 
@@ -256,7 +332,7 @@ def record(ctx, ident, facts, *, verified=False, once=False):
         if proposed.get("instance") and not historical and not all(f["kind"] in d.INFO for f in items):
             require(not any(x["id"] != ident and x.get("instance") == proposed["instance"]
                             and x["state"] in LIVE for x in state.dispatches.values()), "实例正在其他委派使用。")
-        if any(f.get("kind") in ("submitted", "accepted", "running") for f in items):
+        if any(f.get("kind") in ("sending", "accepted", "running") for f in items):
             d._current(ctx, state, row)
             control.require_holder(ctx, state)
             d._time_guard(ctx, state, row["task"], row.get("deadline_at"))
@@ -276,18 +352,29 @@ def submit(ctx, claim, send):
     admission through record(accepted) before executing any action.
     """
     require(claim.get("granted") and isinstance(claim.get("payload"), str), "缺少首次提交权。")
-    row = ctx.state(refresh=True).dispatches.get(claim.get("id"))
-    require(row and row["state"] == "claimed" and sha256_text(claim["payload"]) == row["payload_sha256"],
+    state, payload = ctx.state(refresh=True), claim["payload"]
+    row = state.dispatches.get(claim.get("id"))
+    require(row and row["state"] == "claimed" and sha256_text(payload) == row["payload_sha256"],
             "派发已使用或实发内容已变化。")
-    # A stale concurrent call must fail instead of observing an idempotent success.
-    record(ctx, row["id"], {"payload_sha256": row["payload_sha256"], "kind": "submitted"},
+    announcement = _brief(state, [dict(row, state="submitted")])
+    # Reserve one attempt. Exceptions or a lost reply never become evidence of submission.
+    record(ctx, row["id"], {"payload_sha256": row["payload_sha256"], "kind": "sending"},
            verified=True, once=True)
     latest = ctx.state(refresh=True)
     result = latest.dispatches.get(row["id"])
-    require(result and result["state"] == "submitted", "发送资格已失效。")
+    require(result and result["state"] == "sending", "发送资格已失效。")
     control.require_holder(ctx, latest)
     d._current(ctx, latest, result)
-    return send(result, claim["payload"])
+    response = send(dict(result, announcement=announcement), payload)
+    require(response is not False, "发送结果未确认，按原委派号核清。")
+    record(ctx, row["id"], {"payload_sha256": row["payload_sha256"], "kind": "submitted"}, verified=True)
+    return response
+
+
+def _brief(state, rows):
+    from .pm import brief
+    return brief(dict(row, title=getattr(state.tasks.get(row["task"]), "title", ""),
+                      temporary=row["actions"] == ["investigate"]) for row in rows)
 
 
 def status(ctx):
@@ -337,17 +424,26 @@ def _session(ctx):
 
 def cmd(ctx):
     sub = ctx.args.sub
+    text = None
     if sub == "amend":
         result = amend(ctx, _read(ctx))
     elif sub == "start":
         result = start(ctx, _read(ctx))
     elif sub == "record":
+        state = ctx.goal_required()
+        old = _brief(state, [status(ctx)])
         result = record(ctx, ctx.args.id, _read(ctx))
+        current = _brief(state, [result])
+        text = current if old != current else ""
     elif sub in ("claim", "release"):
         result = _session(ctx)
     else:
         result = status(ctx)
-    out(ctx, canonical_json(result), result)
+        rows = [result] if ctx.args.id else result["dispatches"]
+        text = _brief(ctx.state(), rows)
+        if not ctx.args.id:
+            text = "\n".join(filter(None, [text, *result["problems"]])) or "暂无委派。"
+    out(ctx, canonical_json(result) if text is None else text, result)
     return EXIT.ok
 
 

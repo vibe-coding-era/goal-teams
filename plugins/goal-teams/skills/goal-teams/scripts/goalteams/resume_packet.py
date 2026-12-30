@@ -26,6 +26,7 @@ def _restricted(limit, host):
     # A headless entry has no verified provider/model or isolation attestation.
     return (limit.get("exclusive") or limit.get("requires_actual") or limit.get("model") or limit.get("provider")
             or limit.get("pause") or any(not r.get("preference") or r.get("exclusive") or r.get("requires_actual")
+                                         or r.get("require_member")
                                          for r in limit.get("constraints", []))
             or limit.get("deadline_at") and now_iso() >= limit["deadline_at"]
             or limit.get("host") not in (None, host)
@@ -75,7 +76,7 @@ def make(state, project, result, header, rounds_used, launch, attempts=None):
                               ("confirmed", "withdrawn")), ("id", "action", "state")),
         "dispatches": _compact((d for d in getattr(state, "dispatches", {}).values()
                                  if d.get("task") in (key, "@goal") and d.get("state") in
-                                 ("claimed", "submitted", "accepted", "running", "unknown", "stopping")), ("id", "task", "state")),
+                                 ("claimed", "sending", "submitted", "accepted", "running", "unknown", "stopping")), ("id", "task", "state")),
         "first_failure": failed[0] if failed else None, "latest_failure": failed[-1] if failed else None,
         "flaky": [[f["id"], p["id"]] for f, p in state.flaky() if f.get("task") in (None, key)
                    and not f.get("late") and not p.get("late")],

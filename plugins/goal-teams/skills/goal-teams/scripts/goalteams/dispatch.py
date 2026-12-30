@@ -12,17 +12,18 @@ from .util import EXIT, GTError, now_iso
 
 GOAL = "@goal"
 SIGN = ("review", "audit")
-LIVE = ("claimed", "submitted", "accepted", "running", "unknown", "stopping")
+LIVE = ("claimed", "sending", "submitted", "accepted", "running", "unknown", "stopping")
 STEPS = {
-    "submitted": ("claimed",),
-    "accepted": ("claimed", "submitted", "unknown"),
+    "sending": ("claimed",),
+    "submitted": ("claimed", "sending", "accepted", "running", "returned", "stopping", "rejected", "unknown"),
+    "accepted": ("claimed", "sending", "submitted", "unknown"),
     "running": ("accepted",),
-    "returned": ("claimed", "submitted", "accepted", "running", "unknown", "stopping"),
-    "rejected": ("claimed", "submitted", "unknown"),
+    "returned": ("claimed", "sending", "submitted", "accepted", "running", "unknown", "stopping"),
+    "rejected": ("claimed", "sending", "submitted", "unknown"),
     "failed": ("accepted", "running", "unknown", "stopping"),
     "blocked": ("accepted", "running", "unknown"),
-    "unknown": ("claimed", "submitted", "accepted", "running", "stopping"),
-    "stopping": ("claimed", "submitted", "accepted", "running", "unknown"),
+    "unknown": ("claimed", "sending", "submitted", "accepted", "running", "stopping"),
+    "stopping": ("claimed", "sending", "submitted", "accepted", "running", "unknown"),
     "stopped": LIVE,
     "unsent": ("claimed", "stopping", "unknown"),
 }
@@ -148,12 +149,13 @@ def _current(ctx, state, d):
             and d["control"] == state.control.get("seq") and state.plan.get("frozen")
             and d["criteria"] == state.binding_seqs, "目标、租约、指令、控制面或任务图已变更。")
     require(valid_upstream(state, d), "当前委派的上游证据已失效。")
+    require_action(state, "dispatch", task)
     require(not d.get("disputed"), "原始实例有未解决的反证。")
     for action in d["actions"]:
         require_action(state, action, task)
     if d.get("deadline_at"):
         require(now_iso() < d["deadline_at"], "派发已到期。")
-    if d["actions"][0] in SIGN or d["state"] in ("claimed", "submitted"):
+    if d["actions"][0] in SIGN or d["state"] in ("claimed", "sending", "submitted"):
         require(d["snapshot"] == _review_stamp(ctx, state, task), "原审查快照已变化，需重新委派。")
 
 
@@ -169,7 +171,7 @@ def _facts(d, records):
             continue
         require(d["payload_sha256"] == fact.get("payload_sha256"), "派发内容摘要不符。")
         instance = fact.get("instance")
-        if kind not in ("submitted", "stopping", "unsent", "unknown", "rejected"):
+        if kind not in ("sending", "submitted", "stopping", "unsent", "unknown", "rejected"):
             require(isinstance(instance, str) and instance.strip(), "缺少实例引用。")
         if instance:
             require(isinstance(instance, str) and len(instance) <= 200 and
@@ -190,7 +192,9 @@ def _facts(d, records):
             if kind == "failed":
                 require(isinstance(fact.get("reason"), str) and fact["reason"].strip(), "失败须保留原因。")
                 d["failure"] = fact["reason"]
-            d["state"] = kind
+            # A synchronous receiver can already have reported its later state.
+            if kind != "submitted" or d["state"] in ("claimed", "sending"):
+                d["state"] = kind
         elif fact.get("verified"):
             require(fact.get("evidence") and fact.get("source") and fact.get("interval"), "可信观察需要来源、区间和凭证。")
             if kind == "resolve":
@@ -198,14 +202,18 @@ def _facts(d, records):
                 disputes.remove(fact["addresses"])
             elif kind == "dispute":
                 disputes.append(graph_budget.digest(fact))
-            elif fact.get("model"):
-                d["observed"] = fact["model"]
-                if ((d["requested"] != "inherit" and fact["model"] not in (d["requested"], d["canonical"]))
-                        or any(d.get(k) and fact.get(k) not in (None, d[k]) for k in ("provider", "effort"))):
-                    disputes.append(graph_budget.digest(fact))
-                elif fact.get("complete") is True and fact.get("interval") == "full" and all(not d.get(k) or d[k] == fact.get(k)
-                                                         for k in ("provider", "effort")):
-                    d["verified_model"] = True
+        if fact.get("verified") and kind not in ("resolve", "dispute"):
+            model = fact.get("model")
+            if model:
+                d["observed"] = model
+            if ((model and d["requested"] != "inherit" and model not in (d["requested"], d["canonical"]))
+                    or any(d.get(k) and fact.get(k) not in (None, d[k]) for k in ("provider", "effort"))):
+                disputes.append(graph_budget.digest(fact))
+                d.pop("verified_model", None)
+            elif (kind == "observation" and model and fact.get("complete") is True
+                  and fact.get("interval") == "full" and all(not d.get(k) or d[k] == fact.get(k)
+                                                           for k in ("provider", "effort"))):
+                d["verified_model"] = True
         d["facts"].append(fact)
     if disputes:
         d["disputes"] = disputes
@@ -324,12 +332,30 @@ def _affected(state):
         bad.update(impacted)
 
 
+def _obligatory(rule, member):
+    if rule.get("require_member"):
+        return True
+    if rule.get("preference") and not (rule.get("requires_actual") or rule.get("exclusive")):
+        return False
+    if rule.get("member"):
+        from .selection import targets
+        return member in targets(rule["member"])
+    return True
+
+
+def _submitted(row):
+    # A manual return is not proof of submission with a specified configuration.
+    facts = row.get("facts", [])
+    if row.get("verified_model") or any(f.get("verified") and f["kind"] == "submitted" for f in facts):
+        return True
+    return (row.get("requested") in (None, "inherit") and not row.get("provider") and not row.get("effort")
+            and not any(f["kind"] == "sending" for f in facts))
+
+
 def work_problems(state, task_id=None):
     issues = []
     for key, limit in state.dispatch_constraints.items():
         for rule in limit.get("constraints", []):
-            if rule.get("preference") and not any(rule.get(k) for k in ("requires_actual", "exclusive", "require_member")):
-                continue
             actions = rule.get("actions", [rule.get("action")])
             for action in actions:
                 if not action or action in SIGN:
@@ -340,7 +366,9 @@ def work_problems(state, task_id=None):
                         continue
                     row = next((r for r in reversed(list(state.dispatches.values()))
                                 if r["task"] == target and action in r["actions"] and r["state"] != "unsent"), {})
-                    if (row.get("state") != "returned" or not row.get("sent") or not row.get("instance")
+                    if not _obligatory(rule, row.get("member")):
+                        continue
+                    if (not _submitted(row) or row.get("state") != "returned" or not row.get("sent") or not row.get("instance")
                             or row.get("disputed") or not valid_upstream(state, row)
                             or row["revision"] != revision(state, target) or row["graph_digest"] != _graph(state)
                             or (row.get("requires_actual") or row.get("exclusive")) and not row.get("verified_model")
@@ -373,6 +401,8 @@ def problems(state, task_id=None, release=False):
     for (key, action), row in latest.items():
         if action in SIGN and row["state"] not in LIVE + ("returned", "signed"):
             issues.append("%s 尚缺受管审核。" % key)
+        if row["state"] in ("returned", "signed") and not _submitted(row):
+            issues.append("%s 缺少配置提交凭证。" % key)
         if (row.get("requires_actual") or row.get("exclusive")) and not row.get("verified_model"):
             issues.append("%s 缺少强制型号实测记录。" % key)
         if row.get("disputed") and action not in SIGN and action != "investigate":
@@ -381,8 +411,6 @@ def problems(state, task_id=None, release=False):
         if task_id is not None and key not in (task_id, GOAL):
             continue
         for rule in limit.get("constraints", []):
-            if rule.get("preference") and not rule.get("requires_actual") and not rule.get("exclusive"):
-                continue
             actions = rule.get("actions") or ([rule["action"]] if rule.get("action") else [])
             for action in actions:
                 if action not in SIGN:
@@ -393,6 +421,8 @@ def problems(state, task_id=None, release=False):
                     if task_id is not None and target != task_id:
                         continue
                     row = latest.get((target, action))
+                    if not _obligatory(rule, (row or {}).get("member")):
+                        continue
                     if not row or row["state"] != "signed" or row["revision"] != revision(state, target):
                         issues.append("%s 的指定审核尚未通过。" % target)
     for key in sorted(_affected(state)):
@@ -401,12 +431,16 @@ def problems(state, task_id=None, release=False):
     return issues
 
 
-def _holds(state, writing=False, resources=(), ignore=None):
-    shared = set(resources)
+def _holds(state, writing=False, resources=(), ignore=None, immutable_snapshot=None):
+    # Resource names are declarations, not proof of separation (aliases, ports,
+    # mounted data). Only an adapter-attested immutable, resource-free read can
+    # overlap a writer. Two reads of the live workspace do not mutate each other.
+    isolated = immutable_snapshot and not resources and not writing
     for d in state.dispatches.values():
         if d["id"] == ignore or d["state"] not in LIVE:
             continue
-        require(not (writing and d["writing"]) and not shared.intersection(d["resources"]),
+        other_isolated = d.get("immutable_snapshot") and not d["resources"] and not d["writing"]
+        require(isolated or other_isolated or not (writing or d["writing"] or resources and d["resources"]),
                 "写入或共享资源被 %s 占用，须先核清。" % d["id"])
 
 
@@ -434,6 +468,7 @@ def bind(ctx, state, dispatch_id, task_id, phase, member=None):
     require(d and task_id == d["task"] and (member is None or member == d["member"]), "角色或任务不匹配。")
     _current(ctx, state, d)
     _steps(state, d, phase)
+    require(_submitted(d), "缺少配置提交凭证。")
     if phase in SIGN:
         require(d["state"] == "returned", "应先登记原实例已返回。")
         require(not (d["requires_actual"] or d["exclusive"]) or d.get("verified_model"), "缺少完整运行型号证据。")
@@ -455,8 +490,10 @@ def before_run(ctx, previous, started):
     data = latest.running.get(started["seq"])
     require(data and latest.goal_seq == previous.goal_seq and latest.goal["status"] == "active"
             and data.get("actor") == ctx.actor and data["cmd"] == started["data"]["cmd"]
+            and latest.control.get("seq") == previous.control.get("seq")
             and _graph(latest) == _graph(previous), "命令开始记录失效。")
     task = data.get("task") or GOAL
+    require_action(latest, "run", task)
     require_action(latest, "run.started", task)
     require_action(latest, _phase(data), task)
     if data.get("dispatch"):
@@ -556,6 +593,8 @@ def guard(ctx, state, kind, data):
     else:
         action = kind
     require_action(state, action, task)
+    if kind in ("dispatch.started", "run.started"):
+        require_action(state, kind.split(".")[0], task)
     _time_guard(ctx, state, task)
     if kind == "dispatch.started":
         _time_guard(ctx, state, task, data.get("deadline_at"))
@@ -570,6 +609,7 @@ def guard(ctx, state, kind, data):
             require(d and d["writing"] and d["member"] == ctx.actor and d["task"] == task
                     and d["state"] in ("accepted", "running"), "不能以该委派启动任务。")
             _current(ctx, state, d)
+            require(_submitted(d), "缺少配置提交凭证。")
         if data["to"] in ("done", "in_progress"):
             _holds(state, writing=True, ignore=claim)
     if kind not in ("review", "run.started", "tdd.confirm", "run"):
@@ -586,7 +626,7 @@ def guard(ctx, state, kind, data):
                         for d in state.dispatches.values()),
                 "已登记委派的步骤必须通过原实例取证。")
         require(not any(any(c.get("action", phase) == phase and phase in c.get("actions", [phase])
-                            and not c.get("preference") for c in r.get("constraints", []))
+                            and _obligatory(c, data.get("by", ctx.actor)) for c in r.get("constraints", []))
                         for r in _constraints(state, task)), "指定步骤缺少受管委派。")
         return
     if kind == "review":

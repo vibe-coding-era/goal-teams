@@ -7,7 +7,7 @@ from .selection import profile
 from .util import GTError, canonical_json, sha256_text
 
 _PRIORITY = ("blocked", "failed", "stale", "pending_review", "in_progress", "pending")
-_LABELS = {"claimed": "待提交", "accepted": "已接收", "signed": "已验收", "stopping": "已请求停止",
+_LABELS = {"sending": "提交结果待核", "claimed": "待提交", "accepted": "已接收", "signed": "已验收", "stopping": "已请求停止",
            "unsent": "未发送", "received": "已接收", "running": "执行中",
            "returned": "已返回，等待验证", "verified": "已验收", "blocked": "受阻", "failed": "失败",
            "rejected": "拒绝受理，未参与", "stopped": "已停止", "unknown": "状态待核"}
@@ -70,7 +70,7 @@ def announcement(row):
         text = "**PM** 正在安排成员 %s %s" % (who, title)
     elif status == "planned":
         return "**PM** 计划安排 %s %s。" % (who, title)
-    elif status == "rejected" and row.get("sent"):
+    elif status == "rejected" and row.get("reviewed_seq"):
         text = "%s 未通过验证" % who
     elif row.get("disputed"):
         text = "%s 有未决争议，暂停签收" % who

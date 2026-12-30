@@ -130,12 +130,18 @@ def _record_command(ctx: Ctx, event_type: str,
     head = gitinfo.head(work) if gitinfo.is_repo(work) else None
     before = gitinfo.tree_ids(work)
     # Admission and filesystem collection can consume a significant part of the budget.
-    if state.dispatches or state.dispatch_constraints or started["data"].get("dispatch") or (state.lease or {}).get("kind"):
+    def before_launch():
+        # First instructions can arrive after admission, including during PATH lookup.
+        # On an unchanged ordinary run avoid a second replay and the dispatch import.
+        admitted = admission["state"]
+        if (not admitted.dispatches and not admitted.dispatch_constraints and not started["data"].get("dispatch")
+                and not (admitted.lease or {}).get("kind") and not ctx.project.journal_path.exists()
+                and (ctx.project.read_head() or {}).get("seq") == started["seq"]):
+            return
         from . import dispatch
-        result = runner.execute(argv, cwd, pending, limit(timeout),
-                                before_launch=lambda: dispatch.before_run(ctx, state, started))
-    else:
-        result = runner.execute(argv, cwd, pending, limit(timeout))
+        dispatch.before_run(ctx, state, started)
+
+    result = runner.execute(argv, cwd, pending, limit(timeout), before_launch=before_launch)
     declared = list(extra_artifacts) + list(outputs)
     changed = checks.undeclared_changes(ctx.project, state, before[0], gitinfo.tree_ids(work)[0], declared)
     facts = checks.receipt_facts(ctx.project, state, task, exclude, declared, before)
@@ -726,7 +732,7 @@ def _review_assurance(by: str, self_review: bool) -> str:
 
 
 # A review "by" a human is a verdict the session relays: self_reported, never stronger.
-HUMAN_NAMES = {"user", "owner", "maintainer", "human", "customer", "client", "pm", "me"}
+HUMAN_NAMES = {"user", "owner", "maintainer", "human", "customer", "client", "me"}
 
 
 def _needs_independent(state: State, task_ref: str) -> bool:
@@ -740,6 +746,8 @@ def record_review(ctx: Ctx, task_ref: str, by: Optional[str], verdict: str, note
                   self_review: bool, dispatch_id=None) -> Dict[str, Any]:
     state = ctx.active_goal_required()
     by = _check_member(by)
+    if by and by.lower() in ("pm", "@lead", "lead"):
+        by = "lead"
     if not by:
         raise GTError("缺少 --by。")
     if verdict not in ("pass", "fail"):

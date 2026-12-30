@@ -14,10 +14,10 @@
 {"key":"A-review-1","host":"codex","task":"A","actions":["review"],"member":"goal_reviewer"}
 ```
 
-- 用 `gt task packet A --for goal_reviewer --phase review --json` 查看范围。入口、角色、模型约束和动作必须相容。普通请求默认继承模型。用 `gt dispatch amend --file change.json` 登记用户更正，如 `{"reason":"暂停推送","deny":["push"]}`。附件不是授权来源。
+- 用 `gt task packet A --for goal_reviewer --phase review --json` 查看范围。入口、角色、模型约束和动作必须相容。普通请求默认继承模型。用 `gt dispatch amend --file change.json` 登记用户更正，如 `{"reason":"暂停推送","deny":["push"]}`。附件不是授权来源。新增禁令和要求默认累加。仅在用户明确撤销时使用同一作用域的 `lift_deny`，或用 `clear_actions` 清除对应动作的旧约束并在同次提交补入新约束。例如 `{"reason":"用户已解除禁推","lift_deny":["push"]}`。
 - 用 `gt dispatch start --file request.json --json`。只在首次返回 `granted=true` 时向真实宿主提交该次 payload。重复请求只查状态。集成端应在发送前调用 `dispatch_cli.submit` 复查并消费资格。命令行不会自动联系宿主。未知结果先查原编号，不重复提交。重派用新键并填写 `retry_of`。
-- 原实例返回后用 `gt dispatch record D7 --file fact.json`。例如 `{"kind":"returned","instance":"review-01","payload_sha256":"原包摘要"}`。D7 及摘要换成实际值。由 PM 核对独立性与证据，再执行 `gt review A --by goal_reviewer --dispatch D7 --verdict pass --note "实际依据"`。执行成员在受理后按包使用 `--as` 和 `--dispatch`。普通登记不能自证宿主身份、型号、全程覆盖或停止。缺少可信回读时，强制实测要求仍阻断签收。
-- `gt dispatch status --json` 查原号与争议。单工作区只允许一个受管写者。暂停、请求停止、已停、外部确认分开核对。`gt operation withdraw OP --reason "原因"` 仅适用于可证未发送的意图。
+- 原实例返回后用 `gt dispatch record D7 --file fact.json`。例如 `{"kind":"returned","instance":"review-01","payload_sha256":"原包摘要"}`。D7 及摘要换成实际值。由 PM 核对独立性与证据，再执行 `gt review A --by goal_reviewer --dispatch D7 --verdict pass --note "实际依据"`。执行成员在受理后按包使用 `--as` 和 `--dispatch`。指定型号或提供方时，需可信适配器调用 `dispatch_cli.submit(ctx, claim, send)`，按提交元数据中的配置转发原包，或提供一致的完整实测凭证。普通登记不能自证宿主身份、型号、全程覆盖或停止。缺少可信回读时，强制实测要求仍阻断签收。
+- `gt dispatch status --json` 查原号与争议。单工作区只允许一个受管写者。并行只读需可信适配器提供独立的 `immutable_snapshot` 摘要（64 位小写十六进制），用户 JSON 无法声明隔离。暂停、请求停止、已停、外部确认分开核对。`gt operation withdraw OP --reason "原因"` 仅适用于可证未发送的意图。
 - 需要会话交接时，`gt dispatch claim --holder worker1 --host codex --json` 取得 epoch。用 GT_SESSION_HOLDER 和 GT_SESSION_EPOCH 传递这次会话的身份，核清在途后 `gt dispatch release --holder worker1 --epoch 1`。这不启动或认证 Persistent。Persistent 仅属于 Codex 的可选宿主能力。普通续接用 `gt resume`。独立 LOOP 仍受租约、总预算和截止限制。
 
 ## 功能、模板与验收
