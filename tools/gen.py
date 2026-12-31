@@ -2,9 +2,10 @@
 """Generate host files from the single sources, and sync the version everywhere.
 
 Sources -> generated files:
-  members/_protocol.md + members/_readonly.md + members/goal_*.md
+  members/_protocol.md + members/_readonly.md or _runner.md + members/goal_*.md
       -> plugins/goal-teams/agents/goal_*.md          (Claude Code subagents)
       -> plugins/goal-teams/codex/agents/goal_*.toml  (Codex custom agents)
+      -> installed skill scripts/goalteams/profiles/  (one metadata + protocol pair per role)
       -> the member table inside plugins/goal-teams/skills/goal-teams/rules/tracked.md
   VERSION
       -> plugin.json version, gt package version, identity line in SKILL.md,
@@ -18,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -31,9 +33,9 @@ MEMBERS = ROOT / "members"
 REPO_URL = "https://github.com/vibe-coding-era/goal-teams"
 
 MODES = {"write", "runner", "read-only"}
-FRONTMATTER_KEYS = ["name", "role", "mode", "description", "nicknames"]
-OPTIONAL_KEYS = ["effort", "model"]  # reasoning effort for the host; a model override only when a member needs one
-EFFORTS = ("low", "medium", "high")
+FRONTMATTER_KEYS = ["name", "role", "display", "capability", "mode", "description", "nicknames"]
+OPTIONAL_KEYS = ["effort", "codex_model", "claude_model", "model", "model_host"]
+EFFORTS = ("low", "medium", "high", "inherit", "per_call")
 DEFAULT_EFFORT = {"write": "high", "runner": "low", "read-only": "high"}
 BODY_SECTIONS = ["## 职责", "## 输入（packet 提供）", "## 产出", "## 停止条件", "## 常用 gt 命令"]
 CLAUDE_DISALLOWED = {"write": "Agent", "runner": "Write, Edit, NotebookEdit, Agent",
@@ -75,6 +77,8 @@ def parse_frontmatter(text: str, source: str) -> Tuple[Dict[str, object], str]:
         if ":" not in line:
             raise GenError("%s: bad frontmatter line %r" % (source, line))
         key, value = line.split(":", 1)
+        if key.strip() in data:
+            raise GenError("%s: duplicate field %s" % (source, key.strip()))
         data[key.strip()] = parse_scalar(value)
     return data, text[end + 5:]
 
@@ -83,6 +87,7 @@ def load_members() -> List[Dict[str, object]]:
     protocol = (MEMBERS / "_protocol.md").read_text(encoding="utf-8").strip()
     readonly = (MEMBERS / "_readonly.md").read_text(encoding="utf-8").strip()
     members = []
+    names, displays = set(), set()
     for path in sorted(MEMBERS.glob("goal_*.md")):
         meta, body = parse_frontmatter(path.read_text(encoding="utf-8"), path.name)
         problems = []
@@ -90,9 +95,31 @@ def load_members() -> List[Dict[str, object]]:
             problems.append("frontmatter keys must be %s (plus optional %s), got %s" % (FRONTMATTER_KEYS, OPTIONAL_KEYS, list(meta)))
         if meta.get("effort", DEFAULT_EFFORT.get(str(meta.get("mode")), "high")) not in EFFORTS:
             problems.append("effort must be one of %s" % ", ".join(EFFORTS))
-        if meta.get("name") != path.stem:
+        if meta.get("name") != path.stem or not re.fullmatch(r"goal_[a-z0-9_]+", path.stem):
             problems.append("name must equal the file name")
-        if meta.get("mode") not in MODES:
+        display = meta.get("display")
+        if not isinstance(display, str) or not re.fullmatch(r"[\w -]+", display) or not display.strip():
+            problems.append("invalid display name")
+        elif path.stem in names or display in displays or display == "PM":
+            problems.append("duplicate member ID or display name")
+        else:
+            names.add(path.stem)
+            displays.add(display)
+        if meta.get("capability") not in ("light", "general", "vision", "deep"):
+            problems.append("unknown model capability")
+        # Never project a legacy override onto both hosts. Require explicit attribution.
+        if "model" in meta or "model_host" in meta:
+            host = meta.get("model_host")
+            key = "%s_model" % host
+            if host not in ("claude", "codex") or key in meta or "model" not in meta:
+                problems.append("legacy model requires one unambiguous model_host")
+            else:
+                meta[key] = meta.pop("model")
+        for key in ("codex_model", "claude_model"):
+            if key in meta and (not isinstance(meta[key], str) or
+                                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+-]*", meta[key])):
+                problems.append("invalid %s" % key)
+        if str(meta.get("mode")) not in MODES:
             problems.append("mode must be one of %s" % sorted(MODES))
         description = str(meta.get("description", ""))
         if not description or len(description) > MAX_DESCRIPTION:
@@ -111,9 +138,12 @@ def load_members() -> List[Dict[str, object]]:
         if problems:
             raise GenError("%s:\n  - %s" % (path.name, "\n  - ".join(problems)))
         parts = [protocol]
-        if meta["mode"] != "write":
+        if meta["mode"] == "read-only":
             parts.append(readonly)
+        if meta["mode"] == "runner":
+            parts.append((MEMBERS / "_runner.md").read_text(encoding="utf-8").strip())
         parts.append(body)
+        meta["effort_source"] = "member" if "effort" in meta else "default"
         meta.setdefault("effort", DEFAULT_EFFORT[str(meta["mode"])])
         members.append({**meta, "body": "\n\n".join(parts) + "\n"})
     if not members:
@@ -123,24 +153,25 @@ def load_members() -> List[Dict[str, object]]:
 
 # ----------------------------------------------------------------------------- renderers
 def claude_agent(member: Dict[str, object]) -> str:
-    model = "\nmodel: %s" % member["model"] if member.get("model") else ""
+    model = "\nmodel: %s" % json.dumps(member["claude_model"]) if member.get("claude_model") else ""
     return "---\nname: %s\ndescription: %s\ndisallowedTools: %s%s\n---\n\n%s" % (
         member["name"], json.dumps(member["description"], ensure_ascii=False),
         CLAUDE_DISALLOWED[str(member["mode"])], model, member["body"])
 
 
 def codex_agent(member: Dict[str, object]) -> str:
-    model = "model = %s\n" % json.dumps(member["model"]) if member.get("model") else ""
+    model = "model = %s\n" % json.dumps(member["codex_model"]) if member.get("codex_model") else ""
+    if member["effort"] not in ("inherit", "per_call"):
+        model += "model_reasoning_effort = %s\n" % json.dumps(member["effort"])
     return (
         "# Generated from members/%s.md by tools/gen.py -- edit the source, then run python3 tools/gen.py\n"
         "name = %s\n"
         "description = %s\n"
         "%s"
-        "model_reasoning_effort = %s\n"
         "developer_instructions = '''\n%s'''\n"
         "nickname_candidates = %s\n"
     ) % (member["name"], json.dumps(member["name"]), json.dumps(member["description"], ensure_ascii=False),
-         model, json.dumps(member["effort"]), member["body"], json.dumps(member["nicknames"], ensure_ascii=False))
+         model, member["body"], json.dumps(member["nicknames"], ensure_ascii=False))
 
 
 def member_table(members: List[Dict[str, object]], current: str) -> str:
@@ -205,6 +236,12 @@ def planned_outputs() -> Dict[Path, str]:
     for member in members:
         outputs[PLUGIN / "agents" / ("%s.md" % member["name"])] = claude_agent(member)
         outputs[PLUGIN / "codex" / "agents" / ("%s.toml" % member["name"])] = codex_agent(member)
+        base = SKILL / "scripts" / "goalteams" / "profiles" / member["name"]
+        meta = {k: member[k] for k in ("name", "display", "mode", "capability", "effort", "effort_source",
+                                        "codex_model", "claude_model") if k in member}
+        meta["protocol_sha256"] = hashlib.sha256(member["body"].encode("utf-8")).hexdigest()
+        outputs[base.with_suffix(".json")] = json.dumps(meta, ensure_ascii=False, sort_keys=True) + "\n"
+        outputs[base.with_suffix(".md")] = member["body"]
     rules_members = SKILL / "rules" / "tracked.md"
     outputs[rules_members] = member_table(members, rules_members.read_text(encoding="utf-8"))
     raw, display = version()
@@ -220,7 +257,9 @@ def stale_generated(outputs: Dict[Path, str]) -> List[Path]:
     """Generated agent files that no longer have a member source."""
     expected = {p for p in outputs}
     stale = []
-    for folder, pattern in ((PLUGIN / "agents", "goal_*.md"), (PLUGIN / "codex" / "agents", "goal_*.toml")):
+    profiles = SKILL / "scripts" / "goalteams" / "profiles"
+    for folder, pattern in ((PLUGIN / "agents", "goal_*.md"), (PLUGIN / "codex" / "agents", "goal_*.toml"),
+                            (profiles, "goal_*.md"), (profiles, "goal_*.json")):
         if folder.is_dir():
             stale.extend(p for p in folder.glob(pattern) if p not in expected)
     return stale

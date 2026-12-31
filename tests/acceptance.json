@@ -53,7 +53,8 @@
     "test_goal_intent_cli.Intent.test_atomic_usage_errors_and_explicit_reconfirmation",
     "test_projection_contract.BindingTests.test_q10_command_and_quote_cannot_revive",
     "test_projection_contract.BindingTests.test_q10_explicit_quote_owner_and_binding_must_match",
-    "test_receipt_binding.ReceiptBinding.test_legacy_ambiguity_never_runs_automatically"
+    "test_receipt_binding.ReceiptBinding.test_legacy_ambiguity_never_runs_automatically",
+    "test_delivery_cli_orders.Orders.test_correction_across_midnight_and_audit"
    ]
   },
   {
@@ -69,7 +70,11 @@
     "test_projection_contract.SpecificationTests.test_q09_each_field_and_display_only_edits",
     "test_readiness_engine.ReadinessTests.test_q17_parent_blocker_failure_review_and_local_scope",
     "test_stale_exits.ReviewExit.test_doc_review_lifecycle",
-    "test_stale_exits.ReviewExit.test_optional_review_does_not_remove_explicit_exit"
+    "test_stale_exits.ReviewExit.test_optional_review_does_not_remove_explicit_exit",
+    "test_delivery_dispatch_contract.Managed.test_review_rejects_changed_scope_and_unbound_bypass",
+    "test_delivery_dispatch_contract.Managed.test_signed_review_and_late_adverse_fact",
+    "test_delivery_dispatch_contract.Managed.test_two_adverse_facts_require_two_clarifications",
+    "test_delivery_feature.FeatureChain.test_live_adoption_then_upgrade"
    ]
   },
   {
@@ -116,7 +121,10 @@
     "test_readiness_engine.ReadinessTests.test_q17_q18_axes_and_first_run",
     "test_readiness_engine.ConvergingGraphTests.test_q19_independent_exit_oracle_and_snapshot_invalidation",
     "test_stale_exits.ReviewExit.test_axes_and_active_failures_are_not_interchangeable",
-    "test_integration_checks.Matrix.test_discovery_and_claims"
+    "test_integration_checks.Matrix.test_discovery_and_claims",
+    "test_delivery_cli_matrix.DeliveryMatrix.test_partial_hosts_and_frozen_denominator",
+    "test_delivery_cli_matrix.DeliveryMatrix.test_shared_case_runs_once_but_blocks_each_claim",
+    "test_delivery_routing_cases.PMViews.test_summary_preserves_denominator"
    ]
   },
   {
@@ -191,7 +199,9 @@
     "test_readiness_engine.ConvergingGraphTests.test_q19_28_tasks_cost",
     "test_readiness_engine.AdmissionPreviewTests.test_completed_tasks_offer_revalidation_without_start",
     "test_readiness_engine.AdmissionPreviewTests.test_legal_direct_and_tracked_drafts_preview_actual_freeze_without_writes",
-    "test_readiness_engine.AdmissionPreviewTests.test_drifted_applied_graph_cannot_preview_or_force_freeze"
+    "test_readiness_engine.AdmissionPreviewTests.test_drifted_applied_graph_cannot_preview_or_force_freeze",
+    "test_delivery_feature.FeatureChain.test_invalid_contracts_are_atomic",
+    "test_delivery_integration.DeliveryIntegration.test_template_is_a_dependency_not_a_nested_feature"
    ],
    "note": "V2.95 额外验证完整 active exact-set、DAG 依赖、消费者、退出条件和计划漂移。"
   },
@@ -204,7 +214,9 @@
    "status": "passed",
    "tests": [
     "test_gt_integrity.ExternalReviewTests.test_r02_ui_and_agent_gates_block_completion",
-    "test_entry_guidance.EntryGuidance.test_evidence_and_evaluation_boundaries"
+    "test_entry_guidance.EntryGuidance.test_evidence_and_evaluation_boundaries",
+    "test_delivery_feature.FeatureChain.test_stale_cache_and_static_import_are_not_adoption",
+    "test_delivery_cli_orders.Orders.test_exit_zero_blank_page_is_not_visible_results"
    ]
   },
   {
@@ -260,7 +272,11 @@
     "test_gt_integrity.SecondRoundTests.test_mistaken_runs_can_be_retired_and_typos_are_not_failures",
     "test_gt_integrity.SecondRoundTests.test_retired_failures_are_in_the_outcome_line",
     "test_review_findings.FindingTests.test_6_behaviour_change_without_tdd_is_not_achieved",
-    "test_acceptance_contract.Verdicts.test_controls"
+    "test_acceptance_contract.Verdicts.test_controls",
+    "test_delivery_integration.DeliveryIntegration.test_reflection_replay_preserves_notes",
+    "test_delivery_loop.PacketEdges.test_first_failure_is_preserved_after_flaky_success",
+    "test_delivery_loop.PacketEdges.test_expected_red_is_not_a_task_failure",
+    "test_delivery_review_reflect.ReflectionContract.test_failure_is_preserved_and_refutation_never_grants_authority"
    ]
   },
   {
@@ -280,7 +296,11 @@
     "test_supervisor.SupervisorTests.test_second_supervisor_is_refused_while_the_first_is_alive_and_takes_over_a_dead_one",
     "test_supervisor.SupervisorTests.test_an_old_epoch_cannot_write_after_a_takeover",
     "test_goal_ownership.Ownership.test_same_snapshot_has_one_winner",
-    "test_plan_commit.PlanCommitTests.test_q14_q15_process_interleavings"
+    "test_plan_commit.PlanCommitTests.test_q14_q15_process_interleavings",
+    "test_delivery_dispatch_contract.Managed.test_one_claim_on_concurrent_retries",
+    "test_delivery_dispatch_contract.Managed.test_read_only_and_write_occupancy",
+    "test_delivery_dispatch_contract.Managed.test_one_holder_and_fenced_takeover",
+    "test_delivery_dispatch_contract.Managed.test_unsettled_batch_blocks_session"
    ]
   },
   {
@@ -303,7 +323,9 @@
     "test_v295_closure_race.ClosureRaceTests.test_current_success_still_records_achieved",
     "test_goal_ownership.Ownership.test_child_binding_and_normal_takeover",
     "test_projection_contract.BindingTests.test_q10_inflight_and_batch",
-    "test_receipt_binding.ReceiptBinding.test_inflight_reconfirmation_and_new_instance"
+    "test_receipt_binding.ReceiptBinding.test_inflight_reconfirmation_and_new_instance",
+    "test_delivery_dispatch_contract.Managed.test_goal_review_cannot_switch_target",
+    "test_delivery_review_reflect.ReflectionContract.test_foreign_receipts_and_references_are_rejected_before_append"
    ]
   },
   {
@@ -327,7 +349,9 @@
     "test_v295_recovery_tdd.InterruptedTDDTests.test_later_real_red_and_current_paired_green_close_interrupted_red",
     "test_v295_recovery_tdd.InterruptedTDDTests.test_unpaired_or_unverified_green_cannot_close_interrupted_red",
     "test_commit_boundary.CommitBoundary.test_upgrade_only_crash_and_receipt_move_failure",
-    "test_ledger_tx.ProtectedWrites.test_unmoved_receipt_is_not_silently_recovered"
+    "test_ledger_tx.ProtectedWrites.test_unmoved_receipt_is_not_silently_recovered",
+    "test_delivery_dispatch_contract.Managed.test_crash_after_event_does_not_regrant_or_downgrade",
+    "test_delivery_review_reflect.ReflectionContract.test_racing_retries_and_projection_recovery"
    ]
   },
   {
@@ -375,7 +399,15 @@
     "test_review_findings.FindingTests.test_5_human_verdicts_are_self_reported_and_independent_reviews_need_a_note",
     "test_entry_guidance.EntryGuidance.test_reflection_and_project_decisions",
     "test_goal_intent_cli.Intent.test_manual_quote_rechecked_at_commit",
-    "test_receipt_binding.ReceiptBinding.test_unbound_manual_pass_does_not_raise_assurance"
+    "test_receipt_binding.ReceiptBinding.test_unbound_manual_pass_does_not_raise_assurance",
+    "test_delivery_dispatch_contract.Managed.test_facts_bind_to_workspace_and_instance",
+    "test_delivery_dispatch_contract.Managed.test_cannot_self_attest_actual_model_or_separation",
+    "test_delivery_dispatch_contract.Managed.test_data_declared_as_host_proof_has_no_force",
+    "test_delivery_dispatch_contract.Managed.test_mandatory_work_cannot_be_replaced_by_an_unrelated_check",
+    "test_delivery_integration.DeliveryIntegration.test_armed_request_cannot_be_signed_by_ordinary_review",
+    "test_delivery_loop.PacketEdges.test_reader_does_not_receive_pasted_commands",
+    "test_delivery_packets.PacketIsolation.test_review_cannot_take_ownership",
+    "test_delivery_routing_cases.PMViews.test_pm_lifecycle_and_assignment"
    ]
   },
   {
@@ -407,7 +439,11 @@
    "tests": [
     "test_gt_integrity.ExternalReviewTests.test_r12_auth_check_binds_the_repository",
     "test_gt_integrity.WorkspaceTests.test_config_memory_downgrade_and_expiry",
-    "test_operations.OperationTests.test_expired_or_rebound_grant_stops_dispatch"
+    "test_operations.OperationTests.test_expired_or_rebound_grant_stops_dispatch",
+    "test_delivery_dispatch.RevocationTests.test_prepared_push_is_not_sent_after_revocation",
+    "test_delivery_dispatch_contract.Managed.test_final_send_and_receiver_are_independently_revocable",
+    "test_delivery_loop.LoopContinuity.test_changed_instruction_during_resolution_prevents_start",
+    "test_delivery_cli_orders.Orders.test_pause_cannot_cancel_push_or_unlock_an_unknown_writer"
    ],
    "note": "本地验证目标、仓库和到期判断。授权来源及自由文本范围仍需操作者核验。"
   },
@@ -471,7 +507,13 @@
     "test_supervisor_limits.Limits.test_time_spent_in_command_resolution",
     "test_supervisor_limits.Limits.test_tool_update_cannot_renew",
     "test_supervisor_limits.Limits.test_expiry_after_admission_still_settles",
-    "test_ledger_tx.ProtectedWrites.test_old_lease_end_never_cancels_current_deadline"
+    "test_ledger_tx.ProtectedWrites.test_old_lease_end_never_cancels_current_deadline",
+    "test_delivery_dispatch_contract.Managed.test_pilot_is_opt_in_and_does_not_eat_review_reserve",
+    "test_delivery_dispatch_contract.Managed.test_deadline_is_closed_on_equality",
+    "test_delivery_dispatch_contract.Managed.test_impossible_limits_never_enter_the_ledger",
+    "test_delivery_dispatch_contract.Managed.test_pilot_new_key_is_not_a_new_retry_budget",
+    "test_delivery_loop.LoopContinuity.test_session_lease_neither_resets_nor_renews_batch",
+    "test_delivery_loop.LoopContinuity.test_unrepresentable_time_limits_fail_before_reservation"
    ],
    "note": "V2.95 额外验证命令启动前锁内多维计费、并发最后额度、重计划不清零和任务包估算上限；不等于宿主模型硬限额。"
   },
@@ -485,7 +527,9 @@
    "tests": [
     "test_supervisor.AdapterUsageTests.test_claude_stream_without_a_result_is_unknown_and_with_one_is_reported",
     "test_supervisor.AdapterUsageTests.test_codex_sums_turns_and_never_invents_a_cost",
-    "test_supervisor.SupervisorTests.test_unsettled_reservation_is_charged_at_its_upper_bound"
+    "test_supervisor.SupervisorTests.test_unsettled_reservation_is_charged_at_its_upper_bound",
+    "test_delivery_loop.PacketEdges.test_controlled_bytes_and_multibyte",
+    "test_delivery_loop.LoopContinuity.test_oversized_necessary_segment_or_host_override_does_not_reserve"
    ]
   },
   {
@@ -499,7 +543,11 @@
     "test_supervisor.SupervisorTests.test_two_rounds_without_progress_are_stalled",
     "test_semantic_progress.SemanticProgress.test_repeated_pass_stalls",
     "test_semantic_progress.SemanticProgress.test_repeated_failure_stalls",
-    "test_semantic_progress.SemanticProgress.test_repair_then_abab"
+    "test_semantic_progress.SemanticProgress.test_repair_then_abab",
+    "test_delivery_dispatch_contract.Managed.test_cannot_disguise_double_failure",
+    "test_delivery_loop.PacketEdges.test_local_block_or_stall_only_skips_affected_task",
+    "test_delivery_loop.PacketEdges.test_three_way_replay_cannot_be_reset_by_unrelated_work",
+    "test_delivery_loop.LoopContinuity.test_stall_requires_new_evidence_before_next_launch"
    ]
   },
   {
@@ -516,7 +564,10 @@
     "test_supervisor_limits.Limits.test_manual_wait_does_not_start_host",
     "test_supervisor_limits.Limits.test_automatic_work_still_runs_with_manual_pending",
     "test_supervisor_limits.Limits.test_implicit_doc_review_also_waits",
-    "test_supervisor_limits.Limits.test_mixed_exit_waits_only_after_affected"
+    "test_supervisor_limits.Limits.test_mixed_exit_waits_only_after_affected",
+    "test_delivery_dispatch_contract.Managed.test_unknown_and_replacement",
+    "test_delivery_dispatch_contract.Managed.test_unknown_cannot_unlock_write_with_self_report",
+    "test_delivery_loop.LoopContinuity.test_unknown_host_error_cannot_refund_or_retry"
    ]
   },
   {
@@ -532,7 +583,19 @@
     "test_operations.OperationTests.test_crash_between_dispatch_and_result_is_settled_by_resume_readback",
     "test_operations.OperationTests.test_intent_needs_a_grant_and_binds_it",
     "test_review_findings.FindingTests.test_2_concurrent_dispatch_runs_a_once_operation_once",
-    "test_goal_ownership.Ownership.test_unknown_operation_cannot_be_lost"
+    "test_goal_ownership.Ownership.test_unknown_operation_cannot_be_lost",
+    "test_delivery_dispatch_contract.Managed.test_withdrawal_does_not_fake_confirmation",
+    "test_delivery_dispatch_contract.Managed.test_red_cannot_authorize_a_narrowed_task",
+    "test_delivery_dispatch_contract.Managed.test_pm_green_cannot_bypass_a_narrowed_task",
+    "test_delivery_dispatch_contract.Managed.test_changed_test_blocks_new_dispatch_and_previously_accepted_green",
+    "test_delivery_dispatch_contract.Managed.test_red_is_rechecked_after_green_command_resolution",
+    "test_delivery_dispatch_contract.Managed.test_unchanged_red_remains_usable_after_unrelated_replan",
+    "test_delivery_dispatch_contract.Managed.test_loaded_rule_rollback_blocks_pending_send_and_receipt",
+    "test_delivery_dispatch_contract.Managed.test_rule_revision_ignores_duplicate_versions_and_unrelated_context",
+    "test_delivery_dispatch_contract.Managed.test_accepted_writer_rechecks_rule_before_action",
+    "test_delivery_dispatch_contract.Managed.test_legacy_operation_can_run_under_active_managed_session",
+    "test_delivery_dispatch_contract.Managed.test_pause_is_not_a_withdrawal",
+    "test_delivery_routing_cases.PMViews.test_manual_handoff_no_transport_and_no_assumed_cancel"
    ]
   },
   {
@@ -642,7 +705,36 @@
     "test_v295_host_probe.HostProbeTests.test_version_success_proves_only_command_availability",
     "test_v295_host_probe.HostProbeTests.test_error_text_from_nonzero_version_is_not_availability",
     "test_v295_host_probe.HostProbeTests.test_missing_binary_does_not_claim_launch_or_cancel_probe",
-    "test_candidate_surface.Candidate.test_entry_and_upgrade"
+    "test_candidate_surface.Candidate.test_entry_and_upgrade",
+    "test_delivery_baseline.DeliveryBaseline.test_reference_contract",
+    "test_delivery_loop.PacketEdges.test_implicit_owner_uses_installed_role_capabilities",
+    "test_delivery_loop.PacketEdges.test_steps_fail_closed",
+    "test_delivery_loop.PacketEdges.test_isolated_import_and_argument_policy",
+    "test_delivery_packets.PacketIsolation.test_runner_only_executes_frozen_step",
+    "test_delivery_packets.PacketIsolation.test_green_only_does_not_start_additional_commands",
+    "test_delivery_packets.PacketIsolation.test_owner_keeps_ordered_self_test",
+    "test_delivery_routing.GeneratedRoles.test_host_model_is_not_broadcast",
+    "test_delivery_routing.GeneratedRoles.test_installed_skill_has_one_verified_protocol_per_role",
+    "test_delivery_routing.GeneratedRoles.test_ambiguous_source_is_rejected",
+    "test_delivery_routing_cases.SingleSource.test_bad_inputs_and_legacy_migration_before_emission",
+    "test_delivery_routing_cases.SingleSource.test_config_source_and_effort",
+    "test_delivery_routing_cases.SingleSource.test_both_installations_select_exactly_one_intact_role",
+    "test_delivery_routing_cases.SingleSource.test_no_fallback_to_source_or_weaker_policy",
+    "test_delivery_routing_cases.SingleSource.test_default_paths_import_no_selection_payload",
+    "test_delivery_routing_cases.RouteSelection.test_host_evidence_and_glm",
+    "test_delivery_routing_cases.RouteSelection.test_six_historical_pairs_do_not_enable_live_models",
+    "test_delivery_routing_cases.RouteSelection.test_exact_model_and_permission",
+    "test_delivery_routing_cases.RouteSelection.test_actual_and_exclusive",
+    "test_delivery_routing_cases.RouteSelection.test_group_intersection_not_greedy_preference",
+    "test_delivery_routing_cases.RouteSelection.test_preference_priority_and_fallback",
+    "test_delivery_routing_cases.RouteSelection.test_untrusted_input_and_role_aliases",
+    "test_delivery_routing_cases.RouteSelection.test_shadow_does_not_change_parameters",
+    "test_delivery_routing_protocols.ProtocolBoundaries.test_read_only_members_have_no_runner_or_signing_commands",
+    "test_delivery_routing_protocols.ProtocolBoundaries.test_runner_commands_come_from_the_actual_step",
+    "test_delivery_routing_protocols.ProtocolBoundaries.test_write_protocol_never_grants_an_unrequested_step",
+    "test_delivery_routing_review.RoutingReview.test_shared_but_unavailable_option_is_not_a_shared_route",
+    "test_delivery_routing_review.RoutingReview.test_reserved_inheritance_cannot_alias_a_model",
+    "test_delivery_routing_review.RoutingReview.test_permission_and_availability_are_boolean"
    ],
    "note": "本地探测只证实二进制可调用；真实宿主 headless launch、成员加载与隔离仍待外部验收。"
   },
@@ -658,7 +750,10 @@
     "test_supervisor.SupervisorTests.test_two_rounds_without_progress_are_stalled",
     "test_supervisor.SupervisorTests.test_round_budget_is_exhausted_before_a_second_session",
     "test_supervisor.SupervisorTests.test_overrunning_round_is_terminated_and_the_deadline_does_not_move",
-    "test_supervisor.SupervisorTests.test_unsettled_external_operation_blocks_the_loop"
+    "test_supervisor.SupervisorTests.test_unsettled_external_operation_blocks_the_loop",
+    "test_delivery_loop.PacketEdges.test_tail_task_wins_over_irrelevant_history",
+    "test_delivery_loop.PacketEdges.test_missing_headless_evidence_does_not_send",
+    "test_delivery_loop.LoopContinuity.test_waiting_for_ci_does_not_start_a_new_round"
    ],
    "note": "用脚本化宿主验证 achieved/stalled/budget_exhausted/timed_out/blocked；真实模型会话未运行（需额度授权 D10）"
   },
@@ -676,7 +771,8 @@
     "test_entry_guidance.EntryGuidance.test_limits_and_sources",
     "test_candidate_surface.Candidate.test_source_only_links",
     "test_candidate_surface.Candidate.test_runtime_boundary",
-    "test_candidate_surface.Candidate.test_windows_checkout_preserves_readme_bytes"
+    "test_candidate_surface.Candidate.test_windows_checkout_preserves_readme_bytes",
+    "test_delivery_baseline.DeliveryBaseline.test_wrong_root_before_write"
    ],
    "note": "仅允许跟踪根 .gitignore 逐个列出的 docs/planning/ 规划文件。其他本地记录与 develops/ 保持私有。README 版本区块由 gen.py 写入标记之间。"
   },
@@ -709,7 +805,60 @@
     "test_gt_integrity.SecondRoundTests.test_check_from_a_linked_worktree_judges_the_main_tree",
     "test_review_findings.FindingTests.test_1_a_check_criterion_needs_its_own_command",
     "test_review_findings.FindingTests.test_11_affected_is_not_passed_without_finished_code",
-    "test_receipt_binding.ReceiptBinding.test_replaced_lease_cannot_certify_current_code"
+    "test_receipt_binding.ReceiptBinding.test_replaced_lease_cannot_certify_current_code",
+    "test_delivery_dispatch_contract.Managed.test_archived_disputed_review_blocks_release_not_unrelated_goal",
+    "test_delivery_dispatch_contract.Managed.test_run_binds_actor_and_context",
+    "test_delivery_dispatch_contract.Managed.test_claim_cannot_be_submitted_after_candidate_changes",
+    "test_delivery_dispatch_contract.Managed.test_transitive_counterevidence_stops_before_send",
+    "test_delivery_feature.FeatureChain.test_missing_producer_cannot_exit",
+    "test_delivery_feature.FeatureChain.test_unrelated_script_cannot_stand_in_for_a_probe",
+    "test_delivery_feature.FeatureChain.test_implementer_cannot_sign_for_the_parent_under_a_different_role",
+    "test_delivery_evidence.RealCommand.test_routing_preview_and_real_command_identity",
+    "test_delivery_evidence.RealCommand.test_managed_audit_expires_after_supplemental_evidence",
+    "test_delivery_evidence.RealCommand.test_replanning_cannot_drop_a_required_review",
+    "test_delivery_evidence.RealCommand.test_session_only_uses_the_finish_transaction",
+    "test_delivery_evidence.RealCommand.test_audit_is_bound_to_head_even_without_file_changes",
+    "test_delivery_cli_corrections.Corrections.test_new_prohibition_preserves_old_bans_and_model_obligations",
+    "test_delivery_cli_corrections.Corrections.test_real_updates_distinguish_submission_return_and_duplicate",
+    "test_delivery_cli_corrections.Corrections.test_pm_is_lead_not_a_human_or_independent_auditor",
+    "test_delivery_cli_corrections.Corrections.test_weak_model_preference_does_not_relax_required_member",
+    "test_delivery_cli_corrections.Corrections.test_config_conflict_is_not_hidden_by_incomplete_or_combined_facts",
+    "test_delivery_cli_corrections.Corrections.test_unassigned_role_does_not_force_matching_dispatch",
+    "test_delivery_cli_corrections.Corrections.test_plain_return_is_not_a_proof_of_model_submission",
+    "test_delivery_cli_corrections.Corrections.test_proven_request_does_not_require_an_optional_readback",
+    "test_delivery_cli_corrections.PacketLimit.test_boundary_measures_real_text_after_selection",
+    "test_delivery_dispatch_reserve.Reserve.test_only_attested_snapshot_can_overlap_writer",
+    "test_delivery_dispatch_reserve.Reserve.test_mutable_aliases_are_never_assumed_distinct",
+    "test_delivery_dispatch_reserve.Reserve.test_pilot_denies_nine_step_split_before_first_claim",
+    "test_delivery_dispatch_reserve.Reserve.test_five_submissions_include_two_reviews_and_audit",
+    "test_delivery_dispatch_reserve.Reserve.test_contested_third_slot_and_last_unreserved_submission",
+    "test_delivery_dispatch_reserve.Reserve.test_ordinary_delegation_has_no_pilot_cap",
+    "test_delivery_dispatch_revocation.LaunchGate.test_first_instruction_while_resolving_ordinary_run",
+    "test_delivery_dispatch_revocation.LaunchGate.test_first_instruction_while_resolving_external_dispatch",
+    "test_delivery_cli_corrections.Corrections.test_dispatch_and_run_bans_cover_all_entry_points",
+    "test_delivery_cli_corrections.Corrections.test_mandatory_role_needs_an_explicit_step_and_identity",
+    "test_delivery_dispatch_reserve.Reserve.test_hard_audit_remains_reserved_after_last_task_is_approved",
+    "test_delivery_review_replay.Replay.test_roles_and_models_cannot_create_a_new_identity",
+    "test_delivery_review_replay.Replay.test_bad_batch_types_are_refused_before_any_signature",
+    "test_delivery_review_replay.Replay.test_current_independent_review_can_rebind_only_unchanged_local_evidence",
+    "test_delivery_review_replay.Replay.test_rule_rollback_prevents_rebinding_old_local_check",
+    "test_delivery_review_replay.Replay.test_late_dispute_blocks_reference_and_release_until_resolved",
+    "test_delivery_review_replay.Replay.test_late_effect_can_be_checked_by_original_number_after_finish",
+    "test_delivery_review_replay.LegacyReader.test_first_managed_write_protects_the_original_history",
+    "test_delivery_cli_corrections.Corrections.test_revoked_during_announcement_never_sends",
+    "test_delivery_cli_corrections.Corrections.test_failed_transport_is_not_a_submission_receipt",
+    "test_delivery_cli_corrections.Corrections.test_effort_needs_trusted_submission_too",
+    "test_delivery_cli_corrections.Corrections.test_lead_alias_is_not_an_independent_signer",
+    "test_delivery_cli_corrections.Corrections.test_refused_submission_did_not_participate",
+    "test_delivery_dispatch_reserve.Reserve.test_cross_host_steps_reserve_separate_submissions",
+    "test_delivery_cli_load.InstalledRoute.test_missing_only_blocks_the_consuming_route",
+    "test_delivery_cli_load.InstalledRoute.test_budget_exceeded_by_one_byte",
+    "test_delivery_cli_load.InstalledRoute.test_addon_required_once_and_unregistered_rule_refused",
+    "test_delivery_cli_load.LaunchDuringReplacement.test_goal_replaced_before_executable_never_starts",
+    "test_delivery_dispatch_contract.Managed.test_readers_cannot_write_exempt_events",
+    "test_delivery_dispatch_contract.Managed.test_required_investigation_can_start_before_its_own_evidence",
+    "test_delivery_cli_load.InstalledRoute.test_individual_limit_independent_of_base_size",
+    "test_delivery_cli_corrections.Corrections.test_restart_status_includes_unsettled_delegation_and_unknown_cost"
    ],
    "note": "采集中并发改文件未测"
   },
@@ -748,7 +897,8 @@
     "test_rsi_decision.DecisionTests.test_consistent_same_suite_and_different_task_reuse_are_allowed",
     "test_rsi_decision.DecisionTests.test_second_generation_checks_all_pairs_even_when_only_points_disagree",
     "test_rsi_decision.DecisionTests.test_test_package_cannot_be_a_method_judge_or_blind_answer",
-    "test_integration_checks.Matrix.test_unregistered_regression"
+    "test_integration_checks.Matrix.test_unregistered_regression",
+    "test_delivery_baseline.DeliveryBaseline.test_economic_oracles"
    ],
    "note": "本地用例和 RSI 合成样本验证计分与否决分支。双组模型评测、盲题和跨代真实收益未在这里验证。"
   }
@@ -764,6 +914,20 @@
   "test_admission_views",
   "test_candidate_surface",
   "test_commit_boundary",
+  "test_delivery_baseline",
+  "test_delivery_cli_matrix",
+  "test_delivery_cli_orders",
+  "test_delivery_dispatch",
+  "test_delivery_dispatch_contract",
+  "test_delivery_feature",
+  "test_delivery_integration",
+  "test_delivery_loop",
+  "test_delivery_packets",
+  "test_delivery_review_reflect",
+  "test_delivery_routing",
+  "test_delivery_routing_cases",
+  "test_delivery_routing_protocols",
+  "test_delivery_routing_review",
   "test_entry_guidance",
   "test_goal_intent_cli",
   "test_goal_ownership",
@@ -776,6 +940,12 @@
   "test_rsi_decision",
   "test_semantic_progress",
   "test_stale_exits",
-  "test_supervisor_limits"
+  "test_supervisor_limits",
+  "test_delivery_evidence",
+  "test_delivery_cli_corrections",
+  "test_delivery_dispatch_reserve",
+  "test_delivery_dispatch_revocation",
+  "test_delivery_review_replay",
+  "test_delivery_cli_load"
  ]
 }

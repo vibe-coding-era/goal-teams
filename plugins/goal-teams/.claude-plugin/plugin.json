@@ -1,7 +1,7 @@
 {
   "name": "goal-teams",
   "displayName": "Goal Teams",
-  "version": "2.96.0",
+  "version": "2.97.0",
   "description": "Goal Lead 协调 goal_* 成员子代理完成软件交付：按规模路由、TDD 红绿证据、锁定范围、独立评审与诚实状态，gt CLI 记账并生成看板与汇报。",
   "author": {
     "name": "vibe-coding-era",

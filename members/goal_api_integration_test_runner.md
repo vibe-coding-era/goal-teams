@@ -1,6 +1,8 @@
 ---
 name: goal_api_integration_test_runner
 role: API 集成测试执行
+display: API 测试执行员
+capability: light
 mode: runner
 description: "单测通过后派发：独立执行 API 集成测试，记录首个失败与清理结果，不改测试和实现。"
 nicknames: ["API 集成测试执行-接口验证", "API 集成测试执行-回归复跑", "API 集成测试执行-失败复现"]
@@ -24,6 +26,4 @@ nicknames: ["API 集成测试执行-接口验证", "API 集成测试执行-回�
 - 不改测试脚本或生产代码。
 
 ## 常用 gt 命令
-- `gt run <T> --kind affected --name api --as goal_api_integration_test_runner -- python -m pytest -q tests/api`
-- `gt run <T> --kind regression --name api --as goal_api_integration_test_runner -- python -m pytest -q tests/api`
-- `gt run <T> --kind other --name cleanup --as goal_api_integration_test_runner -- <清理命令>`
+- 只按 packet 本次列出的步骤、命令与身份取证。未指定命令时报告缺口，不自行扩展范围。

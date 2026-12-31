@@ -1,6 +1,8 @@
 ---
 name: goal_reviewer
 role: 评审
+display: 代码评审员
+capability: general
 mode: read-only
 description: "任务完成后需要独立评审代码或文档时派发：找缺陷、回退、缺测和不符合验收标准之处，返回 pass/fail。"
 nicknames: ["评审-代码审查", "评审-PRD 校验", "评审-测试有效性"]
@@ -17,7 +19,7 @@ nicknames: ["评审-代码审查", "评审-PRD 校验", "评审-测试有效性"
 
 ## 产出
 - 结论 pass|fail；发现按严重程度排序，每条附 `file:line`、问题和建议。
-- 结论由 Lead 用 `gt review <T> --by goal_reviewer --verdict pass|fail` 记录。
+- 结论由 Lead 按原审核对象记录。
 
 ## 停止条件
 - 证据不足以判断：结论 fail，写明缺哪项证据。

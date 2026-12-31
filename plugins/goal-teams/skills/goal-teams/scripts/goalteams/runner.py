@@ -52,7 +52,7 @@ def _kill_tree(proc: "subprocess.Popen[bytes]") -> None:
 
 
 def execute(argv: List[str], cwd: Path, log_path: Path, timeout: Optional[float] = None,
-            env: Optional[Dict[str, str]] = None, stdin_text: Optional[str] = None) -> Dict[str, Any]:
+            env: Optional[Dict[str, str]] = None, stdin_text: Optional[str] = None, before_launch=None) -> Dict[str, Any]:
     """Run ``argv`` without a shell; stdout+stderr go to ``log_path``.
 
     The command runs in its own process group so a timeout (or Ctrl-C) stops its
@@ -85,9 +85,16 @@ def execute(argv: List[str], cwd: Path, log_path: Path, timeout: Optional[float]
                 timeout = min(left, timeout) if timeout is not None else left
             if timeout is not None and timeout <= 0:
                 raise subprocess.TimeoutExpired(resolved, 0)
+            if before_launch:
+                before_launch()
             proc = subprocess.Popen(resolved, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT,
                                     stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
                                     env=full_env, **group)
+        except GTError as exc:
+            if before_launch is None:
+                raise
+            proc, exit_code = None, 126
+            log.write(("[gt] " + str(exc) + "\n").encode("utf-8"))
         except subprocess.TimeoutExpired:
             proc, exit_code, timed_out = None, 124, True
             log.write(b"[gt] deadline reached before launch\n")

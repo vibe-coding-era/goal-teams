@@ -42,7 +42,4 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 - 不改实现代码，不执行外部产品操作。
 
 ## 常用 gt 命令
-- `gt goal --show`
-- `gt task start <T> --as goal_agent_product_manager`
-- `gt diff`：确认只改了交付文档。
-- `gt task done <T> --as goal_agent_product_manager --note "<摘要>"`
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

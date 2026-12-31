@@ -26,6 +26,11 @@ ADDON_RULES = {"ui": policy.RULE_FILES["ui"][0], "agent": policy.RULE_FILES["age
                "release": policy.RULE_FILES["release"][0]}
 
 GATE_TEXT = policy.GATE_TEXT
+FILE_BUDGETS = {
+    "SKILL.md": 2863, "rules/work.md": 4096, "rules/tracked.md": 6144,
+    "rules/release.md": 4500, "rules/ui.md": 6000, "rules/agent-dev.md": 4500,
+}
+BASE_BYTES = {"discussion": 2863, "direct": 6601, "tracked": 11545}
 
 ESCALATION_SIGNALS = [
     "公共 API / 数据结构 / 迁移（--impact migration 或 --risk high）",
@@ -36,9 +41,34 @@ ESCALATION_SIGNALS = [
 ]
 
 
-def discussion() -> Dict[str, Any]:
-    return {"mode": "discussion", "size": "discussion", "rules": ["SKILL.md"], "team": [],
-            "gates": {}, "needs_state": False}
+def rule_sizes(skill, mode, rules):
+    from .util import EXIT, GTError
+    # Only stat the selected files. Domain add-ons are charged separately from the base.
+    base = ["SKILL.md", *BASE_RULES[mode]]
+    known = set(base) | set(ADDON_RULES.values())
+    if rules[:len(base)] != base or len(set(rules)) != len(rules) or set(rules) - known:
+        raise GTError("规则路径未登记、重复或缺少必需项。", code=EXIT.blocked)
+    sizes = {}
+    for rel in rules:
+        path = skill / rel
+        if not path.is_file() or path.is_symlink() or path.parent.is_symlink():
+            raise GTError("缺少可用的规则文件：" + rel, code=EXIT.blocked)
+        sizes[rel] = path.stat().st_size
+        if not 0 < sizes[rel] <= FILE_BUDGETS.get(rel, 0):
+            raise GTError("安装版规则文件为空或超过字节上限：" + rel, code=EXIT.blocked)
+    for key, limit in BASE_BYTES.items():
+        files = ["SKILL.md", *BASE_RULES[key]]
+        if all(f in sizes for f in files) and sum(sizes[f] for f in files) > limit:
+            raise GTError("安装版基础规则超过路径字节上限。", code=EXIT.blocked)
+    return sizes
+
+
+def discussion(skill=None) -> Dict[str, Any]:
+    facts = {"mode": "discussion", "size": "discussion", "rules": ["SKILL.md"], "team": [],
+             "gates": {}, "needs_state": False}
+    if skill:
+        facts["bytes"] = sum(rule_sizes(skill, "discussion", facts["rules"]).values())
+    return facts
 
 
 def describe(mode: str, risk: str = "normal", domains: List[str] = (), impact: str = "behavior_change",
@@ -77,3 +107,24 @@ def derive(size: str, ui: bool = False, release: bool = False, agent: bool = Fal
     if size == "discussion":
         facts.update({"size": "discussion", "rules": [], "team": [], "gates_list": []})
     return facts
+
+
+def cmd_preview(ctx):
+    import json
+    from pathlib import Path
+    from .context import out
+    from .util import EXIT, GTError
+    try:
+        request = json.loads(Path(ctx.args.file).read_text(encoding="utf-8"))
+        if not isinstance(request, dict):
+            raise ValueError("需要 JSON 对象")
+        if ctx.args.command == "handoff":
+            from .pm import handoff
+            result = handoff(request, request.pop("existing", None))
+        else:
+            from .selection import plan
+            result = plan(request)
+    except (TypeError, AttributeError, ValueError, OSError, KeyError) as exc:
+        raise GTError("预览输入无效：%s" % exc)
+    out(ctx, json.dumps(result, ensure_ascii=False), result)
+    return EXIT.ok

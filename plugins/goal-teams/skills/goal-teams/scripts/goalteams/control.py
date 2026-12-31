@@ -52,10 +52,10 @@ def cmd_control_set(ctx: Ctx) -> int:
                       ("check_minutes", "check_minutes"), ("grace_seconds", "grace_seconds")):
         value = getattr(args, flag)
         if value is not None:
-            if value <= 0:
-                raise GTError("--%s 必须大于 0。" % flag.replace("_", "-"))
+            if not 0 < value <= 2**31 - 1:
+                raise GTError("--%s 必须大于 0 且不超过 2147483647。" % flag.replace("_", "-"))
             changes[key] = value
-    data: Dict[str, Any] = {"budget": dict(budget, **changes)}
+    data: Dict[str, Any] = {"budget": dict(budget, **changes), "changed_limits": sorted(changes)}
     if args.allow_tool is not None:
         data["tools"] = list(args.allow_tool)
     if args.note:
@@ -168,3 +168,26 @@ def require_dispatch(state: State, stamp: str = "", project=None) -> None:
             or os.getenv("GT_LOOP_EPOCH") != str(lease["epoch"])
             or (stamp or now_iso()) >= (lease.get("deadline_at") or "")):
         raise GTError("子会话缺少有效的目标或租约绑定，请由监督器重新派发。", code=EXIT.conflict)
+
+
+def require_holder(ctx, state: State) -> None:
+    """Cooperative session handoff. Holder, epoch and ledger/worktree must all agree."""
+    lease = state.lease or {}
+    if lease.get("status") != "active":
+        if os.getenv("GT_SESSION_EPOCH"):
+            raise GTError("普通会话推进权已结束。", code=EXIT.conflict)
+        return
+    if lease.get("kind") in ("session", "persistent"):
+        project = ctx.project
+        if (lease.get("holder") != os.getenv("GT_SESSION_HOLDER")
+                or str(lease.get("epoch")) != os.getenv("GT_SESSION_EPOCH")
+                or lease.get("goal_seq") != state.goal_seq
+                or lease.get("root") != str(project.root.resolve())
+                or lease.get("workspace") != str(project.work_tree.resolve())
+                or lease.get("project_id") != project_binding(project)["GT_LOOP_PROJECT"]):
+            raise GTError("普通会话持有者、目标、工作区或 epoch 不匹配。", code=EXIT.conflict)
+    elif lease.get("kind") == "batch":
+        if in_subsession():
+            require_dispatch(state, project=ctx.project)
+        elif getattr(ctx, "supervisor_epoch", None) != lease.get("epoch"):
+            raise GTError("独立监督器正在推进该目标。", code=EXIT.conflict)

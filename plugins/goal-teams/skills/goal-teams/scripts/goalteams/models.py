@@ -45,6 +45,7 @@ class Task:
     tdd: bool = False
     kind: str = "code"
     artifacts: List[str] = field(default_factory=list)
+    delivery_kind: Optional[str] = None
     release_stage: str = "prepublish"
     state: str = "pending"
     prior_state: Optional[str] = None
@@ -79,13 +80,15 @@ class Task:
         # Omitting the conservative default preserves historical graph/review digests.
         if self.release_stage != "prepublish":
             spec["release_stage"] = self.release_stage
+        if self.delivery_kind is not None:
+            spec["delivery_kind"] = self.delivery_kind
         return spec
 
 
 SPEC_FIELDS = ("accept", "exit", "validator", "owner", "deps", "scopes", "kind", "tdd", "artifacts", "parent",
                "budget", "requirement_refs", "consumer_refs", "forbidden_scope", "exit_condition")
 # Task fields a plan file or ``gt task add`` may set.
-TASK_INPUT_FIELDS = ("id", "title", "priority") + SPEC_FIELDS + ("release_stage",)
+TASK_INPUT_FIELDS = ("id", "title", "priority") + SPEC_FIELDS + ("release_stage", "delivery_kind")
 
 
 @dataclass

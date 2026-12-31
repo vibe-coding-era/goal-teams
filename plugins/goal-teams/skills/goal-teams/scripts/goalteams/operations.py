@@ -83,16 +83,45 @@ def cmd_prepare(ctx: Ctx) -> int:
         holder.update(data)
         return data, lambda: None
 
-    ctx.append("operation.prepared", None, prepare, expect=ctx.expect_same_goal(ctx.goal_id()))
+    def check(current: State) -> None:
+        ctx.expect_same_goal(ctx.goal_id())(current)
+        if _grant_for(ctx, current, args.action) != grant:
+            raise GTError("授权已变更，请重新登记。", code=EXIT.conflict)
+
+    ctx.append("operation.prepared", None, prepare, expect=check)
     out(ctx, "已登记外部操作 %s：%s → %s（%s%s）。执行：gt operation dispatch %s -- <命令>" % (
         holder["id"], args.action, holder["target"], args.idempotent, "，必需" if args.required else "",
         holder["id"]), holder)
     return EXIT.ok
 
 
-def _run_logged(ctx: Ctx, argv: List[str], timeout: Optional[float], label: str) -> Tuple[Dict[str, Any], Path]:
+def cmd_withdraw(ctx: Ctx) -> int:
+    """An affirmative cancellation can retire an unclaimed intent, never an uncertain dispatch."""
+    from .dispatch import denied, operator
+    operator(ctx)
+    state = ctx.active_goal_required()
+    op_id = ctx.args.operation
+    reason = ctx.args.reason.strip()
+    if not reason:
+        raise GTError("请提供操作者明确撤除原操作的依据。")
+
+    def check(current: State) -> None:
+        op = _op(current, op_id)
+        if denied(current, op["action"]):
+            raise GTError("暂停或禁令不能撤除原操作义务。", code=EXIT.blocked)
+        if op["state"] != "prepared" or op["history"] or current.goal_seq != state.goal_seq:
+            raise GTError("只能撤回本目标从未派发的意图。", code=EXIT.blocked)
+
+    data = {"id": op_id, "reason": reason, "goal_seq": state.goal_seq}
+    ctx.append("operation.withdrawn", data, expect=check)
+    out(ctx, "%s 已明确撤回，未执行。" % op_id, dict(data, state="withdrawn"))
+    return EXIT.ok
+
+
+def _run_logged(ctx: Ctx, argv: List[str], timeout: Optional[float], label: str,
+                before_launch=None) -> Tuple[Dict[str, Any], Path]:
     pending = runner.tmp_log(ctx.project.evidence_dir)
-    result = runner.execute(argv, Path.cwd().resolve(), pending, timeout)
+    result = runner.execute(argv, Path.cwd().resolve(), pending, timeout, before_launch=before_launch)
     final = ctx.project.evidence_dir / ("%s.log" % label)
     number = 1
     while final.exists():
@@ -118,7 +147,7 @@ def cmd_dispatch(ctx: Ctx) -> int:
             op["id"], op["state"], op["id"]), code=EXIT.blocked)
     if not args.cmd:
         raise GTError("缺少要执行的命令。", hint="gt operation dispatch %s -- <命令>" % op["id"])
-    _grant_for(ctx, state, op["action"])  # the grant may have expired or the repo changed since prepare
+    grant = _grant_for(ctx, state, op["action"])  # the grant may have expired or the repo changed since prepare
     seen_state = op["state"]
     goal_id = ctx.goal_id()
 
@@ -146,12 +175,28 @@ def cmd_dispatch(ctx: Ctx) -> int:
             raise GTError("%s 在此期间已变成 %s：另一个进程已经执行或改变了它，本次不执行。" % (op["id"], now.get("state")),
                           code=EXIT.conflict)
         require_settled(current)
-        _grant_for(ctx, current, op["action"])
+        if _grant_for(ctx, current, op["action"]) != grant:
+            raise GTError("派发授权已变化，请重新核对。", code=EXIT.conflict)
         check_stage_gate(current)
 
     dispatch = ctx.append("operation.dispatched", {"id": op["id"], "cmd": list(args.cmd),
                                                   "pid": os.getpid(), "goal_seq": state.goal_seq}, expect=expect)
-    result, log = _run_logged(ctx, args.cmd, args.timeout, "%s-dispatch" % op["id"])
+    # A caller may have been suspended after persisting its intent. Do not turn a
+    # withdrawal or lease change into a fresh launch. Recovery uses the original readback.
+    def before_launch():
+        latest = ctx.state(refresh=True)
+        now = _op(latest, op["id"])
+        if (latest.goal_seq != state.goal_seq or latest.goal.get("status") != "active"
+                or now["state"] != "dispatched" or now["history"][-1]["seq"] != dispatch["seq"]
+                or latest.control.get("seq") != state.control.get("seq")
+                or _grant_for(ctx, latest, op["action"]) != grant):
+            raise GTError("派发已失效，请按原意图核对。", code=EXIT.blocked)
+        if latest.dispatch_constraints or latest.dispatches or latest.dispatch_archive or latest.lease:
+            from .dispatch import before_send
+            before_send(ctx, latest, state, op["action"])
+
+    before_launch()
+    result, log = _run_logged(ctx, args.cmd, args.timeout, "%s-dispatch" % op["id"], before_launch=before_launch)
     verdict = "executed" if result["exit_code"] == 0 else "unknown"
     data = {"id": op["id"], "state": verdict, "exit_code": result["exit_code"], "timed_out": result["timed_out"],
             "log": ".goal-teams/evidence/%s" % log.name, "log_sha256": result["log_sha256"],
@@ -210,12 +255,14 @@ def cmd_confirm(ctx: Ctx) -> int:
 def cmd_reconcile(ctx: Ctx) -> int:
     """After a crash or an unclear result: read the remote back; never re-run the operation itself."""
     args = ctx.args
-    state = ctx.active_goal_required()
+    state = ctx.goal_required()
     op = _op(state, args.operation)
+    if state.goal.get("status") != "active" and not op.get("readback"):
+        raise GTError("目标结束后只能使用原意图登记的回读命令。", code=EXIT.blocked)
     if op["state"] == "confirmed":
         out(ctx, "%s 已经 confirmed，无需对账。" % op["id"], op)
         return EXIT.ok
-    if op["state"] == "prepared":
+    if op["state"] in ("prepared", "withdrawn"):
         raise GTError("%s 还没有 dispatch，没有可对账的副作用。" % op["id"])
     return _readback(ctx, op, _readback_argv(op, args.cmd), args.timeout, "operation.reconciled")
 
@@ -267,7 +314,7 @@ def completion_reasons(state: State, dispatch_intent: Optional[str] = None) -> T
     reasons: List[str] = []
     notes: List[str] = []
     for op in state.operations.values():
-        if op["state"] == "confirmed":
+        if op["state"] in ("confirmed", "withdrawn"):
             continue
         if op["id"] == dispatch_intent and op["state"] == "prepared" and op["action"] in ("tag", "release", "install"):
             notes.append("当前精确发布/安装意图尚未执行：%s。" % op["id"])

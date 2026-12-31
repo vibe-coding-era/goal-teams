@@ -129,6 +129,13 @@ def normalize_task(raw: Dict[str, Any], existing: Optional[Task] = None) -> Dict
     if kind not in KINDS:
         raise GTError("任务 %s 的 kind 必须是 %s" % (task_id, "|".join(KINDS)))
     data["kind"] = kind
+    category = raw.get("delivery_kind", existing.delivery_kind if existing else None)
+    if category not in (None, "feature", "template"):
+        raise GTError("delivery_kind 必须是 feature 或 template。")
+    if existing and existing.delivery_kind and category != existing.delivery_kind:
+        raise GTError("交付分类不可移除或重标。")
+    if category:
+        data["delivery_kind"] = category
     stage = raw.get("release_stage", existing.release_stage if existing else "prepublish")
     from .graph_contract import RELEASE_STAGES
     if stage not in RELEASE_STAGES:
@@ -151,6 +158,11 @@ def _candidate(base: State, event: Dict[str, Any], strict: bool) -> Tuple[State,
         raise GTError("账本已有异常，不能用重计划消除：" + "；".join(base.graph_errors), code=EXIT.blocked)
     state = copy.deepcopy(base)
     state.apply(dict(event, seq=base.last_seq + 1))
+    for old in base.active_tasks():
+        current = state.tasks[old.id]
+        if (old.validator and not current.validator and graph_contract.mandatory(base, old)
+                or old.delivery_kind and old.delivery_kind != current.delivery_kind):
+            raise GTError("重计划不能删除交付或独立评审义务。")
     errors, warnings = plan_problems(state)
     if strict and errors:
         raise GTError("计划无效：\n- " + "\n- ".join(errors), hint="没有写入任何事件；修正后重试。")

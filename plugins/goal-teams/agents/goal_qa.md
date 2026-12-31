@@ -23,12 +23,9 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 结束时给出成员报告：
 结果 done|blocked|failed · 改动文件 · 证据（receipt id）· 未解决问题 · 建议下一步
 
-## 补充规则（runner / read-only）
+## 补充规则（执行员）
 
-- 不修改源码、测试和文档。
-- runner：运行检查命令，用 `gt run`、`gt tdd` 记录证据。
-- read-only：只读文件，只跑不改变状态的命令（如 `gt status`、`gt diff`、`gt check`），不跑写入类 gt 命令。
-- read-only 返回结论：pass|fail + 理由 + `file:line` 证据，由 Goal Lead 用 `gt review` 记录。
+- 不修改源码、测试或文档。不关闭任务，不代记审核。只运行获准命令，返回实际回执。
 
 ## 职责
 - 独立验证交付物：你不是作者；发现问题只报告，不修复产品。
@@ -43,13 +40,11 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 
 ## 产出
 - 结论 pass|fail：逐条“标准 → 证据 → 结果”，缺口附复现步骤。
-- 你重跑检查的 receipt id；结论由 Lead 用 `gt review <T> --by goal_qa --verdict pass|fail` 记录。
+- 你重跑检查的 receipt id；结论由 Lead 按原验收对象记录。
 
 ## 停止条件
 - 证据不足：结论为 fail 并列出缺口，不给 pass。
 - 发现缺陷：写清复现步骤与归属，不动手修。
 
 ## 常用 gt 命令
-- `gt goal --show`、`gt task list`、`gt diff`：读目标、任务与真实改动。
-- `gt run <T> --kind regression --as goal_qa -- <检查命令>`
-- `gt run <T> --kind business --manual --result pass --note "<观察>" --evidence <路径> --as goal_qa`：业务验收只能人工观察时使用。
+- 只按 packet 本次列出的步骤、命令与身份取证。未指定命令时报告缺口，不自行扩展范围。

@@ -40,12 +40,12 @@ ALLOWED_TOP = {
 # Bytes. The Lead reads SKILL.md plus the route's rule files; V2.9 keeps direct within 8 KB and
 # tracked within 14 KB of raw bytes (domain add-ons, member packets and resume are reported separately).
 FILE_BUDGETS = {
-    "SKILL.md": 4096, "rules/work.md": 4096, "rules/tracked.md": 6144,
+    "SKILL.md": 2863, "rules/work.md": 4096, "rules/tracked.md": 6144,
     "rules/release.md": 4500, "rules/ui.md": 6000, "rules/agent-dev.md": 4500,
 }
 TEMPLATE_BUDGET = 2600
 AGENT_BUDGET = 4300
-ROUTE_BYTE_BUDGETS = {"direct": 8068, "tracked": 14 * 1024}
+ROUTE_BYTE_BUDGETS = {"direct": 6601, "tracked": 11545}
 ADDON_TOKEN_BUDGET = 20000
 VERSIONED_SEGMENT = re.compile(r"^(?:[vV]\d+(?:\.\d+)+|v\d{2,})(?:$|[._-])")
 ANY_VERSION = re.compile(r"\bV(\d+)\.(\d+)\b")  # product versions are written V2.7; eval fixtures use v1.0 tags
@@ -176,6 +176,9 @@ def check_budgets() -> Result:
     from goalteams import routes
     problems, notes = [], []
     sizes = {}
+    if (routes.FILE_BUDGETS != FILE_BUDGETS or
+            routes.BASE_BYTES != dict(ROUTE_BYTE_BUDGETS, discussion=FILE_BUDGETS["SKILL.md"])):
+        problems.append("installed route limits differ from the release budgets")
     for rel, budget in FILE_BUDGETS.items():
         path = SKILL / rel
         if not path.is_file():
@@ -203,6 +206,8 @@ def check_budgets() -> Result:
         if total > budget:
             problems.append("%s route is %d bytes (budget %d)" % (mode, total, budget))
     full = ["SKILL.md"] + routes.BASE_RULES["tracked"] + list(routes.ADDON_RULES.values())
+    if set(full) != set(FILE_BUDGETS) or set(full) - set(sizes):
+        problems.append("unknown or missing rule in route budget")
     total = sum(sizes.get(f, 0) for f in full)
     notes.append("tracked + all add-ons ≈ %d tokens (budget %d)" % (total, ADDON_TOKEN_BUDGET))
     if total > ADDON_TOKEN_BUDGET:

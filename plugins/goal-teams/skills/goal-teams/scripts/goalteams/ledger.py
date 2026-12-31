@@ -19,7 +19,7 @@ EVENT_SCHEMAS = ("goal-teams/event@1", EVENT_SCHEMA)  # the reducer reads both; 
 MANIFEST_SCHEMA = "goal-teams/manifest@1"
 MANIFEST_MIN_READER = "2.9.0"   # the first gt that writes manifests; raised only when the format changes
 # Capabilities this reader implements. A manifest that requires one we do not have is refused (AC14).
-READER_CAPABILITIES = frozenset({"bound_delivery"})
+READER_CAPABILITIES = frozenset({"bound_delivery", "managed_dispatch"})
 PROTECTED = frozenset({
     "goal", "goal.update", "goal.accept", "goal.finished", "task.add", "task.edit",
     "task.state", "plan.applied", "plan.freeze", "review", "run.started", "loop.lease", "loop.decide",
@@ -192,13 +192,15 @@ class Project:
             raise GTError("账本要求本版本没有的能力：%s（manifest.json 的 required_capabilities）；不能据此判定或追加。" % (
                 ", ".join(map(str, missing))), code=EXIT.blocked)
 
-    def _protect_delivery(self) -> None:
+    def _protect_delivery(self, managed: bool = False) -> None:
         manifest = self.manifest()
         if manifest is None:
             raise GTError("缺少 manifest.json", code=EXIT.blocked)
         capabilities = manifest.setdefault("required_capabilities", [])
-        if "bound_delivery" not in capabilities:
-            capabilities.append("bound_delivery")
+        needed = ["bound_delivery"] + (["managed_dispatch"] if managed else [])
+        missing = [cap for cap in needed if cap not in capabilities]
+        if missing:
+            capabilities.extend(missing)
             self._atomic_json(self.manifest_path, manifest)
 
     def _atomic_json(self, path: Path, data: Dict[str, Any]) -> None:
@@ -280,7 +282,14 @@ class Project:
             commit: Optional[Callable[[], None]] = None
             if prepare is not None:
                 data, commit = prepare(seq, prev)
-            if event_type in PROTECTED:
+            managed = (event_type.startswith("dispatch.") or event_type == "operation.withdrawn"
+                       or (event_type == "loop.lease" and data.get("kind") in ("session", "persistent", "batch"))
+                       or (event_type == "plan.applied" and any(item.get("delivery_kind") for item in data.get("tasks") or []))
+                       or (event_type == "task.add" and data.get("delivery_kind"))
+                       or (event_type == "task.edit" and "delivery_kind" in data.get("changes", {})))
+            if managed:
+                self._protect_delivery(managed=True)
+            elif event_type in PROTECTED:
                 self._protect_delivery()
             signing = event_type == "goal.finished" or (
                 event_type == "loop.decide" and data.get("outcome") == "achieved")

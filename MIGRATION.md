@@ -1,3 +1,48 @@
+# 升级到 V2.97
+
+## 升级前
+
+保留项目及其完整账本、原安装和备份。停止旧写入者，先核对在途命令、委派、工作区和外部操作，再同步升级所有写入者与复核者。普通项目继续读旧格式。首次使用受管委派、会话推进权、撤回或分类交付时，锁内在 manifest 保留原有能力并增加 `managed_dispatch`。旧读者拒判拒写。即使中断只留下能力标记，也应使用新版复核后继续。回退使用兼容读者或隔离旧快照，不删标记、不清账。
+
+在沙箱试装 Codex 必须显式指定独立的 `--home` 和 `--skills-dir`，并隔离 HOME 和 USERPROFILE。只改 `--home` 时 Codex 的 Skills 仍可能写入用户的 `~/.agents/skills`。升级、验证与回退要用同一组目录。测试新版本使用独立项目，gt 显式指定 `--root`。
+
+## 按需启用委派
+
+问答和普通修复继续沿用原路径。先用 `gt route --mode tracked` 核对规则。只在选型时使用 `gt route --file request.json --json`，预览不发送、不保留名额。下面以已完成、待独审的 A 为例。
+
+```json
+{"key":"A-review-1","host":"codex","task":"A","actions":["review"],"member":"goal_reviewer"}
+```
+
+- 用 `gt task packet A --for goal_reviewer --phase review --json` 查看范围。入口、角色、模型约束和动作必须相容。普通请求默认继承模型。用 `gt dispatch amend --file change.json` 登记用户更正，如 `{"reason":"暂停推送","deny":["push"]}`。附件不是授权来源。新增禁令和要求默认累加。仅在用户明确撤销时使用同一作用域的 `lift_deny`，或用 `clear_actions` 清除对应动作的旧约束并在同次提交补入新约束。例如 `{"reason":"用户已解除禁推","lift_deny":["push"]}`。
+- 用 `gt dispatch start --file request.json --json`。只在首次返回 `granted=true` 时向真实宿主提交该次 payload。重复请求只查状态。集成端应在发送前调用 `dispatch_cli.submit` 复查并消费资格。命令行不会自动联系宿主。未知结果先查原编号，不重复提交。重派用新键并填写 `retry_of`。
+- 原实例返回后用 `gt dispatch record D7 --file fact.json`。例如 `{"kind":"returned","instance":"review-01","payload_sha256":"原包摘要"}`。D7 及摘要换成实际值。由 PM 核对独立性与证据，再执行 `gt review A --by goal_reviewer --dispatch D7 --verdict pass --note "实际依据"`。执行成员在受理后按包使用 `--as` 和 `--dispatch`。指定型号或提供方时，需可信适配器调用 `dispatch_cli.submit(ctx, claim, send)`，按提交元数据中的配置转发原包，或提供一致的完整实测凭证。普通登记不能自证宿主身份、型号、全程覆盖或停止。缺少可信回读时，强制实测要求仍阻断签收。
+- `gt dispatch status --json` 查原号与争议。单工作区只允许一个受管写者。并行只读需可信适配器提供独立的 `immutable_snapshot` 摘要（64 位小写十六进制），用户 JSON 无法声明隔离。暂停、请求停止、已停、外部确认分开核对。`gt operation withdraw OP --reason "原因"` 仅适用于可证未发送的意图。
+- 需要会话交接时，`gt dispatch claim --holder worker1 --host codex --json` 取得 epoch。用 GT_SESSION_HOLDER 和 GT_SESSION_EPOCH 传递这次会话的身份，核清在途后 `gt dispatch release --holder worker1 --epoch 1`。这不启动或认证 Persistent。Persistent 仅属于 Codex 的可选宿主能力。普通续接用 `gt resume`。独立 LOOP 仍受租约、总预算和截止限制。
+
+## 功能、模板与验收
+
+在计划顶层按需设置 `delivery_kind` 为 `template` 或 `feature`。两者同级，均为 `kind=review`、`tdd=false`、显式独审退出、独立 validator，有真实 `criterion:Cn` 引用。父范围等于子范围并集。实现子项需实际文件、执行证据及独审。验证子项与实现同级，使用 `kind=review`、`tdd=false`、相应标准和 `evidence`、`review` 退出，依赖同父实现。模板的 `consumer_refs` 明列 `task:F2.ui`，F2.ui 直接依赖模板 M1。完整可运行计划见 `tests/test_delivery_integration.py` 的 `graph()`。
+
+例如先验证 M1，再接入 F2。执行 `gt run F2.verify --kind business --name criterion:C2 -- python3 tests/refund.py`。从项目根直接启动本项范围内的探针文件。测试实际调用业务并断言，打印唯一一行，取实际加载版本的摘要。模板自身的验证用空 uses 数组。
+
+```text
+GT_DELIVERY {"positive":{"input":"2024-02-29","expected":true,"actual":true},"negative":{"input":"2023-12-31","expected":false,"actual":false},"uses":[{"template":"M1","consumer":"F2.ui","file":"src/date.py","sha256":"实际内容的 SHA-256"}]}
+```
+
+gt 检查结构、范围、回执、当前证据与依赖，不能证明人为伪造的探针确实执行过所述业务。独审须核对测试源码、可见结果和反例。先验模板可用，再分别核实际采用。通过 `gt graph status --json` 查看 delivery 的三组分母。补跑或变更后沿实际依赖复验，重做过期审核。最终仍须 `gt check` 和 `gt finish`。
+
+独立任务因无关改图需要复核时，验明输入和依赖未变后，在新一轮受管独审的 `gt review` 命令中加 `--rebind R6` 并在 `--note` 写清依据。仅允许有原独审、无前驱、非 TDD 的普通任务重绑原本地 `affected` 通过回执。普通签字不会自动复用。不得用于发布、业务签收和目标验收。外部输入或未声明依赖可能变化时须重跑。
+
+## 反思与离线比较
+
+- 异常值得保留时用 `gt reflect "观察" --task A --source R8 --cause "可证伪原因" --action "改进" --rollback "撤回条件"`。每次 0–3 项。后续可用 `--ref 12 --result refuted` 引用本目标反思序号。重放按事件补齐 `.goal-teams/loop-review.md`，不覆盖手写段。候选无授权效力，不自动进入长期记忆。
+- 撤回已加载的项目规则时，先暂停受影响的派发，回退正式载体。用同一路径登记回退版本，例如 `gt context add rule date-v0 --link rules/date.json`。仅修改文件或写交接记忆不能代替登记。核对实际加载，必要时换干净上下文。旧包重新核验，在途结果仍按原编号对账。
+- Red 后改令时先核任务规格和测试内容。原失败已不适用时重新取证，禁止沿用旧回执启动实现。
+- 真实 RSI 第二阶段提案回执增加 fee 和 source，零费用也需来源。可选 charge_id 与来源联合去重。缺失费用不能获批。离线工具 `tools/outcomes.py` 检查收益反例，合成样例不能证明实际提效或获得自动换型许可。
+
+---
+
 # 升级到 V2.96
 
 ## 先保护当前项目

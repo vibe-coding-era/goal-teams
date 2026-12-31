@@ -234,6 +234,18 @@ def _binding_changed(live: Live, task: Task, binds: Dict[str, Any]) -> bool:
     return False
 
 
+def managed(state):
+    return bool(state.dispatches or state.dispatch_constraints or (state.lease or {}).get("kind")
+                or any(t.delivery_kind for t in state.tasks.values()))
+
+
+def audit_basis(state, head):
+    from .graph_budget import digest
+    return digest([head, (state.plan.get("graph") or {}).get("sha256"), state.binding_seqs, state.acceptances,
+                   list(state.receipts), state.retired, state.operations,
+                   [(t.id, t.state, [r["seq"] for r in t.reviews]) for t in state.tasks.values()]])
+
+
 def annotate(project: Project, state: State, live: Optional[Live] = None) -> State:
     """Mark accepted tasks whose scope/artifact files changed after the passing review."""
     if state.goal is None or not project.exists():
@@ -249,6 +261,15 @@ def annotate(project: Project, state: State, live: Optional[Live] = None) -> Sta
             continue
         binds = task.reviews[-1].get("binds") or {}
         task.stale = _binding_changed(live, task, binds)
+        if state.dispatches or state.dispatch_constraints:
+            from . import dispatch
+            task.stale |= bool(dispatch.problems(state, task.id))
+            if task.reviews[-1].get("dispatch"):
+                receipts = [r["id"] for r in state.receipts_of(task.id) if r["type"] != "diff"]
+                task.stale |= binds.get("receipts") != receipts
+    if any(t.delivery_kind for t in state.tasks.values()):
+        from . import delivery
+        delivery.annotate(state, live)
     return state
 
 

@@ -1,6 +1,8 @@
 ---
 name: goal_product
 role: 产品
+display: 产品经理
+capability: general
 mode: write
 description: "需求卡已确认、需要 PRD、用户故事、验收标准或页面规格卡时派发；UI 功能放在前端开发之前。"
 nicknames: ["产品-PRD 编写", "产品-验收标准", "产品-页面规格"]
@@ -25,7 +27,4 @@ nicknames: ["产品-PRD 编写", "产品-验收标准", "产品-页面规格"]
 - 不改实现代码。
 
 ## 常用 gt 命令
-- `gt goal --show`
-- `gt task start <T> --as goal_product`
-- `gt diff`：确认只改了交付文档。
-- `gt task done <T> --as goal_product --note "<摘要>"`
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

@@ -41,8 +41,4 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 - 需要改代码、测试或版本号：报告 Lead。
 
 ## 常用 gt 命令
-- `gt status`、`gt goal --show`、`gt check`：读取事实，不手抄数字（不要运行 `gt report`，它只由 Lead 发给用户）。
-- `gt task start <T> --as goal_docs`
-- `gt run <T> --kind lint --name docs --as goal_docs -- <链接或格式检查命令>`
-- `gt diff`：确认只改了文档。
-- `gt task done <T> --as goal_docs --note "<摘要>"`
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

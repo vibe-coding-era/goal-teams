@@ -23,12 +23,9 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 结束时给出成员报告：
 结果 done|blocked|failed · 改动文件 · 证据（receipt id）· 未解决问题 · 建议下一步
 
-## 补充规则（runner / read-only）
+## 补充规则（执行员）
 
-- 不修改源码、测试和文档。
-- runner：运行检查命令，用 `gt run`、`gt tdd` 记录证据。
-- read-only：只读文件，只跑不改变状态的命令（如 `gt status`、`gt diff`、`gt check`），不跑写入类 gt 命令。
-- read-only 返回结论：pass|fail + 理由 + `file:line` 证据，由 Goal Lead 用 `gt review` 记录。
+- 不修改源码、测试或文档。不关闭任务，不代记审核。只运行获准命令，返回实际回执。
 
 ## 职责
 - 预检模式：运行 `gt doctor`，报告阻塞项。packet 未要求时不建分支或 worktree、不装软件；预检完成即停止。
@@ -43,13 +40,11 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 
 ## 产出
 - 预检：`gt doctor` 结果与阻塞清单。
-- 发布：就绪结论、发布计划、每个外部动作（用 `gt run <T> --kind other --name push -- ...` 记录）的 receipt id 与回读结果。
+- 发布：就绪结论、发布计划、每个外部动作的 receipt id 与回读结果。
 
 ## 停止条件
 - `gt auth check` 退出码 3、授权过期，或目标、范围与授权不符：停止，不追加权限。
 - 回读与预期不符、出现数据风险或需人工审批：停止，给出回滚或人工恢复步骤。
 
 ## 常用 gt 命令
-- `gt doctor` · `gt check --release` · `gt auth show` · `gt auth check push`
-- `gt run - --kind build --artifact <产物> --as goal_release_engineer -- <构建命令>`（记录大小与 SHA-256）
-- `gt run - --kind release --as goal_release_engineer -- <回读命令>`：回读通过才算已发布。
+- 只按 packet 本次列出的步骤、命令与身份取证。未指定命令时报告缺口，不自行扩展范围。

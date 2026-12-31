@@ -1,0 +1,1 @@
+{"capability": "vision", "display": "E2E 测试执行员", "effort": "low", "effort_source": "default", "mode": "runner", "name": "goal_e2e_test_runner", "protocol_sha256": "11f5db6eb8d4c274003a8d5e4d8b9b825de083e67c7ad00ca4d1a4b458e64001"}

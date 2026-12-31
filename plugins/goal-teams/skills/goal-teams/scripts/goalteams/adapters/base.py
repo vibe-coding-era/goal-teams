@@ -97,6 +97,12 @@ class HostAdapter:
     def stdin_text(self, prompt: str) -> Optional[str]:
         return None
 
+    def launch_spec(self) -> Dict[str, Any]:
+        """Extra arguments have already passed the entry-specific allowlist; never log prompt text."""
+        if self.name == "fake":
+            return {"host": self.name, "extra_args": list(self.extra_args)}
+        return {"host": self.name, "argv": self.command(""), "input": "stdin"}
+
     def launch(self, prompt: str, cwd: Path, log_path: Path, timeout: float, env: Dict[str, str]) -> LaunchResult:
         result = runner.execute(self.command(prompt), cwd, log_path, timeout, env=env, stdin_text=self.stdin_text(prompt))
         text = log_path.read_text(encoding="utf-8", errors="replace")

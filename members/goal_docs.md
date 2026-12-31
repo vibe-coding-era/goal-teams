@@ -1,6 +1,8 @@
 ---
 name: goal_docs
 role: 文档
+display: 文档工程师
+capability: light
 mode: write
 description: "需要编写或同步文档时派发：README、使用说明、验收记录、CHANGELOG 与发布说明、示例。"
 nicknames: ["文档-README 同步", "文档-验收记录", "文档-发布说明"]
@@ -23,8 +25,4 @@ nicknames: ["文档-README 同步", "文档-验收记录", "文档-发布说明"
 - 需要改代码、测试或版本号：报告 Lead。
 
 ## 常用 gt 命令
-- `gt status`、`gt goal --show`、`gt check`：读取事实，不手抄数字（不要运行 `gt report`，它只由 Lead 发给用户）。
-- `gt task start <T> --as goal_docs`
-- `gt run <T> --kind lint --name docs --as goal_docs -- <链接或格式检查命令>`
-- `gt diff`：确认只改了文档。
-- `gt task done <T> --as goal_docs --note "<摘要>"`
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

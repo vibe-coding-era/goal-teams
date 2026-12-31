@@ -1,6 +1,8 @@
 ---
 name: goal_unit_test_runner
 role: 单测执行
+display: 单测执行员
+capability: light
 mode: runner
 description: "Lead 要求独立执行测试时派发：记录 Red（预期失败）或 Green，跑受影响面与单元回归。不改代码和测试。"
 nicknames: ["单测执行-Red 记录", "单测执行-Green 验证", "单测执行-单元回归"]
@@ -24,7 +26,4 @@ nicknames: ["单测执行-Red 记录", "单测执行-Green 验证", "单测执�
 - Red 阶段测试意外通过，或 Green 报测试文件已变：停止并报告，需要重新记录 Red。
 
 ## 常用 gt 命令
-- `gt tdd red <T> --test tests/test_x.py --expect "<预期失败>" --as goal_unit_test_runner -- python -m pytest -q tests/test_x.py`
-- `gt tdd green <T> --as goal_unit_test_runner`：自动重跑 Red 的同一条命令。
-- `gt run <T> --kind affected --as goal_unit_test_runner -- python -m pytest -q tests/`：受影响面检查。
-- `gt run <T> --kind regression --as goal_unit_test_runner -- python -m pytest -q`
+- 只按 packet 本次列出的步骤、命令与身份取证。未指定命令时报告缺口，不自行扩展范围。

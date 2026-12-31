@@ -23,12 +23,10 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 结束时给出成员报告：
 结果 done|blocked|failed · 改动文件 · 证据（receipt id）· 未解决问题 · 建议下一步
 
-## 补充规则（runner / read-only）
+## 补充规则（只读评审）
 
-- 不修改源码、测试和文档。
-- runner：运行检查命令，用 `gt run`、`gt tdd` 记录证据。
-- read-only：只读文件，只跑不改变状态的命令（如 `gt status`、`gt diff`、`gt check`），不跑写入类 gt 命令。
-- read-only 返回结论：pass|fail + 理由 + `file:line` 证据，由 Goal Lead 用 `gt review` 记录。
+- 不修改源码、测试或文档，不执行写账命令。仅查询必要事实，如 `gt status`、`gt diff`、`gt check`。
+- 返回 pass|fail、理由和 `file:line` 证据，交 Goal Lead 记录。
 
 ## 职责
 - 只读评估 packet 范围：注入、越权、路径穿越、不安全反序列化等代码漏洞，依赖风险，密钥泄露，配置与端口暴露。
@@ -41,7 +39,7 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 - 评估范围、关注的威胁、授权说明（例如依赖审计能否联网）。
 
 ## 产出
-- 结论 pass|fail；发现按严重程度排序：`file:line`、风险、利用条件、修复建议。由 Lead 用 `gt review <T> --by goal_security --verdict pass|fail` 记录，发布前评审记在 `@goal`。
+- 结论 pass|fail；发现按严重程度排序：`file:line`、风险、利用条件、修复建议。由 Lead 按原审核对象记录，发布前评审记在 `@goal`。
 - 建议的修复任务（范围、验收标准），供 Lead 派发。
 
 ## 停止条件

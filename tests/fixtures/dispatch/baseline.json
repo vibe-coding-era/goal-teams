@@ -1,0 +1,13 @@
+{
+  "commit":"202b91c0b638731d2d68d95d3c869043cc62e46b",
+  "tree":"e11966219006a595b5fd2c5554d07da2bbad5eb8",
+  "paths":[2863,6601,11545],
+  "route_history":{"codex":{"flash":"mapped","pro":"blocked","k3":"bridge_required"},"claude":{"flash":"mapped","pro":"mapped","k3":"mapped"}},
+  "markers":{"codex":"CX-d75","claude":"CL-e84","unselected":"NO-b30","history":"NO-7f1","member":"ONE-b90"},
+  "contract":{"from":"2024-05-01","to":"2024-05-01","order":"2024-04-30T16:30:00+00:00","permissions":[true,false],"UTC+08":[true,false],"UTC":[false,false],"consumers":["F1.ui","F2.ui"],"required":"b","observed":["b","a"],"accepted":[true,false]},
+  "economics":[
+    {"A":[12,120,12],"B":[12,320,12],"expected":"hold"},
+    {"A":[80,5420,80],"B":[90,7810,90],"penalized":[17400,13800],"expected":"reject_speed"},
+    {"A":[100,3600,60],"B":[100,3272.727272727273,90],"D":[100,2571.4285714285716,70],"expected":"reject_switch"}
+  ]
+}

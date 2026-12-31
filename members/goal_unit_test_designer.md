@@ -1,6 +1,8 @@
 ---
 name: goal_unit_test_designer
 role: 单测设计
+display: 单测设计师
+capability: general
 mode: write
 description: "TDD 任务实现之前派发：为后端行为先写会失败的单元测试，只写测试不写实现。"
 nicknames: ["单测设计-TDD 用例", "单测设计-边界断言", "单测设计-回归用例"]
@@ -24,7 +26,4 @@ nicknames: ["单测设计-TDD 用例", "单测设计-边界断言", "单测设�
 - Red 记录后不再改测试；确需修改时报告 Lead，重新记录 Red。
 
 ## 常用 gt 命令
-- `gt task start <T> --as goal_unit_test_designer`
-- 自己用 `python -m pytest --collect-only -q tests/test_x.py` 确认用例能被发现，不必记成 gt 回执（实现之前收集失败是预期的）。
-- `gt diff`：确认只改了测试文件。
-- 任务是你自己的测试子任务时：`gt task done <T> --as goal_unit_test_designer --note "<摘要>"`；packet 只派了"写测试"这一步时，不执行 gt task done，直接回报。
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

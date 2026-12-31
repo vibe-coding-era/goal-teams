@@ -12,7 +12,7 @@ from .util import GTError
 __all__ = ["Task", "State", "reduce", "DEFAULT_ROUNDS", "STRUCTURAL_KEYS", "TERMINAL"]
 
 DEFAULT_ROUNDS = {"discussion": 1, "small": 1, "medium": 3, "large": 5, "direct": 1, "tracked": 3}
-STRUCTURAL_KEYS = frozenset(SPEC_FIELDS) | {"release_stage"}
+STRUCTURAL_KEYS = frozenset(SPEC_FIELDS) | {"release_stage", "delivery_kind"}
 TERMINAL = {"accepted", "cancelled"}
 # Events the reducer knows; anything else is reported, never silently applied (AC14).
 KNOWN_SCHEMAS = ("goal-teams/event@1", "goal-teams/event@2")
@@ -20,6 +20,7 @@ KNOWN_EVENTS = {
     "init", "goal", "goal.update", "goal.accept", "goal.finished", "auth.grant",
     "task.add", "task.edit", "task.state", "plan.freeze", "plan.applied",
     "tdd.red", "tdd.green", "tdd.confirm", "run", "run.started", "run.interrupted", "diff", "scope.allow", "review",
+    "dispatch.started", "dispatch.constraint", "dispatch.fact", "operation.withdrawn",
     "operation.prepared", "operation.dispatched", "operation.result", "operation.confirmed", "operation.reconciled",
     "control.set", "control.proposal", "control.decision",
     "loop.lease", "loop.lease.end", "loop.reserve", "loop.round", "loop.next",
@@ -45,6 +46,9 @@ class State:
         self.interrupted_runs: List[Dict[str, Any]] = []
         self.recovery_errors: List[str] = []
         self.operations: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()  # external operations by intent id
+        self.dispatches: Dict[str, Dict[str, Any]] = {}
+        self.dispatch_constraints: Dict[str, Dict[str, Any]] = {}
+        self.dispatch_archive: Dict[str, Dict[str, Any]] = {}
         self.control: Dict[str, Any] = {}
         self.proposals: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         self.lease: Optional[Dict[str, Any]] = None       # the supervisor holding the goal (epoch, pid, status)
@@ -124,7 +128,12 @@ class State:
     def _reset_goal_scope(self) -> None:
         keep_init, keep_history, resets, unknown = self.init, self.goal_history, self.head_resets, self.unknown_events
         last_seq, last_activity = self.last_seq, self.last_activity_seq
+        archive = self.dispatch_archive
+        if self.dispatches and (self.goal or {}).get("outcome") == "achieved":
+            from . import dispatch
+            archive.update(dispatch.cited(self))
         State.__init__(self)
+        self.dispatch_archive = archive
         self.init, self.goal_history, self.head_resets, self.unknown_events = keep_init, keep_history, resets, unknown
         self.last_seq, self.last_activity_seq = last_seq, last_activity
 
@@ -355,6 +364,22 @@ class State:
             self.goal["outcome"] = data.get("outcome") or "achieved"
             self.goal["finished"] = dict(data, seq=seq, ts=event.get("ts"))
 
+    def _on_dispatch_started(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
+        from . import dispatch
+        dispatch.observe(self, event["type"], data, seq)
+
+    _on_dispatch_constraint = _on_dispatch_started
+    _on_dispatch_fact = _on_dispatch_started
+
+    def _on_operation_withdrawn(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
+        op = self.operations.get(data.get("id"))
+        if (not op or op["state"] != "prepared" or op["history"] or data.get("goal_seq") != self.goal_seq
+                or not data.get("reason")):
+            self.recovery_errors.append("撤回意图的前态无效：seq %s" % seq)
+            return
+        self._operation_step(data, seq, "withdrawn", "withdrawn")
+        op["required"] = False
+
     def _on_operation_prepared(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
         op = dict(data, state="prepared", seq=seq, ts=event.get("ts"), actor=event.get("actor"), history=[])
         self.operations[op["id"]] = op
@@ -432,6 +457,10 @@ class State:
         self.scope_allow.append(dict(data, seq=seq))
 
     def _on_review(self, event: Dict[str, Any], data: Dict[str, Any], seq: int) -> None:
+        if data.get("dispatch"):
+            from . import dispatch
+            if not dispatch.reviewed(self, data, seq):
+                return
         review = dict(data)
         review.update({"seq": seq, "ts": event.get("ts"), "actor": event.get("actor"), "round": self.round})
         if data.get("task") == "@goal":
@@ -770,6 +799,10 @@ class State:
         return names
 
     def auth_covers(self, action: str) -> Optional[Dict[str, Any]]:
+        if self.dispatch_constraints:
+            from .dispatch import denied
+            if denied(self, action):
+                return None
         for grant in reversed(self.auth):
             if action in grant.get("actions", []):
                 return grant

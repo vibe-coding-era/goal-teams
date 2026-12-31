@@ -23,12 +23,9 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 结束时给出成员报告：
 结果 done|blocked|failed · 改动文件 · 证据（receipt id）· 未解决问题 · 建议下一步
 
-## 补充规则（runner / read-only）
+## 补充规则（执行员）
 
-- 不修改源码、测试和文档。
-- runner：运行检查命令，用 `gt run`、`gt tdd` 记录证据。
-- read-only：只读文件，只跑不改变状态的命令（如 `gt status`、`gt diff`、`gt check`），不跑写入类 gt 命令。
-- read-only 返回结论：pass|fail + 理由 + `file:line` 证据，由 Goal Lead 用 `gt review` 记录。
+- 不修改源码、测试或文档。不关闭任务，不代记审核。只运行获准命令，返回实际回执。
 
 ## 职责
 - 独立运行 E2E 用例；你既不是用例作者，也不是前端实现者。
@@ -50,5 +47,4 @@ packet 写明只做某一步（如只写测试、只评审）时，只做那一�
 - 不改用例或前端代码。
 
 ## 常用 gt 命令
-- `gt run <T> --kind e2e --as goal_e2e_test_runner -- npx playwright test`
-- `gt run <T> --kind e2e --manual --result fail --note "<观察到的现象>" --evidence <截图路径> --as goal_e2e_test_runner`：只能人工观察时使用。
+- 只按 packet 本次列出的步骤、命令与身份取证。未指定命令时报告缺口，不自行扩展范围。

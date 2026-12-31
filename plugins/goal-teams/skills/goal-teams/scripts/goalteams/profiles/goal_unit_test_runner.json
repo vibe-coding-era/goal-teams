@@ -1,0 +1,1 @@
+{"capability": "light", "display": "单测执行员", "effort": "low", "effort_source": "default", "mode": "runner", "name": "goal_unit_test_runner", "protocol_sha256": "f79aa0984d70b67a70f50767c0e0be98f02daa9bbf7fc72cc4b8341c9bc0f1fb"}

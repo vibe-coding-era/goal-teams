@@ -38,6 +38,13 @@ def cmd_loop_decide(ctx: Ctx) -> int:
             raise GTError("不能记为达成：\n- " + "\n- ".join(result.reasons), code=EXIT.unverified,
                           hint="如实使用 --outcome stopped|blocked|user_stopped，或先补齐证据（gt finish）。")
         outcome = args.outcome or ("achieved" if result.ok else "stopped")
+        managed = checks.managed(state)
+        if managed and not args.outcome and not result.ok:
+            raise GTError("验收仍有缺口，请继续处理或明确停止原因。", code=EXIT.unverified)
+        if managed and outcome == "achieved":
+            result, _, recorded = finish_goal(ctx, no_rerun=True)
+            out(ctx, "达成" if recorded else "仍有缺口", result.as_dict())
+            return EXIT.ok if recorded else EXIT.unverified
         data["outcome"] = outcome
         data["open_reasons"] = result.reasons[:20]
         data["snapshot_ref"] = result.snapshot_ref
@@ -266,5 +273,6 @@ def cmd_resume(ctx: Ctx) -> int:
     if lines:
         pack["readback"] = lines
         pack["text"] = "## 回读\n" + "\n".join("- %s" % line for line in lines) + "\n\n" + pack["text"]
+        pack["bytes"] = len(pack["text"].encode("utf-8"))
     out(ctx, pack["text"], pack)
     return EXIT.ok

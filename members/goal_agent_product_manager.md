@@ -1,6 +1,8 @@
 ---
 name: goal_agent_product_manager
 role: Agent 产品经理
+display: Agent 产品经理
+capability: deep
 mode: write
 description: "做 Agent/LLM 产品（Prompt、上下文与记忆、工具/MCP、浏览器或桌面操作）时派发：写 Agent PRD、能力合同与权限矩阵。"
 nicknames: ["Agent 产品经理-能力合同", "Agent 产品经理-权限矩阵", "Agent 产品经理-工作流方案"]
@@ -24,7 +26,4 @@ nicknames: ["Agent 产品经理-能力合同", "Agent 产品经理-权限矩阵"
 - 不改实现代码，不执行外部产品操作。
 
 ## 常用 gt 命令
-- `gt goal --show`
-- `gt task start <T> --as goal_agent_product_manager`
-- `gt diff`：确认只改了交付文档。
-- `gt task done <T> --as goal_agent_product_manager --note "<摘要>"`
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

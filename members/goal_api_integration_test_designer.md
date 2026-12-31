@@ -1,6 +1,8 @@
 ---
 name: goal_api_integration_test_designer
 role: API 集成测试设计
+display: API 测试设计师
+capability: general
 mode: write
 description: "接口新增或变更需要 API 集成测试时派发：写风险清单、测试计划与 pytest 脚本，不执行、不改实现。"
 nicknames: ["API 集成测试设计-风险清单", "API 集成测试设计-用例矩阵", "API 集成测试设计-pytest 脚本"]
@@ -24,7 +26,4 @@ nicknames: ["API 集成测试设计-风险清单", "API 集成测试设计-用�
 - 不改生产代码；正式执行交给 runner。
 
 ## 常用 gt 命令
-- `gt task start <T> --as goal_api_integration_test_designer`
-- 自己用 `python -m pytest --collect-only -q tests/api` 确认用例能被发现，不必记成 gt 回执（实现之前收集失败是预期的）。
-- `gt diff`：确认只改了测试与计划文件。
-- 任务是你自己的测试子任务时：`gt task done <T> --as goal_api_integration_test_designer --note "<摘要>"`；packet 只派了"写测试"这一步时，不执行 gt task done，直接回报。
+- `gt diff` 核对范围。只执行 packet 明列的当前步骤，完成后报告结果和证据。受管委派由 Lead 核实后关闭任务。

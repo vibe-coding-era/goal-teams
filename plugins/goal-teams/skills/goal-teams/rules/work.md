@@ -7,9 +7,9 @@ title: 工作规则
 
 ## 取证
 
-- **GT-CORE-DIRECT**：direct 无需计划。普通行为修复从下方 Red 开始，首次取证自动建目标、任务图和有限预算。只跑 gt run 不能免除 TDD。纯配置或文档在新项目先 `gt init`，再按实际影响选 `gt goal "调整配置" --impact config_change` 或 `gt goal "修正文档" --impact docs_only`。已有状态先核对 `gt goal --show`。无取证标 evidence_mode=untracked。
-- **GT-TEST-RISKS**：先列风险，各给用例或不适用理由，保留未覆盖项。
-- **GT-TEST-ORACLE**：按业务预期断言输入对应的可观察结果。退出码和日志只辅助定位。
+- **GT-CORE-DIRECT**：direct 无需计划。普通修复从 Red 开始，首次取证建目标、图及预算。gt run 不免 TDD。纯配置或文档在新项目先 `gt init`，再按实际影响选 `gt goal "调整配置" --impact config_change` 或 `gt goal "修正文档" --impact docs_only`。已有状态先核对 `gt goal --show`。无取证标 evidence_mode=untracked。
+- **GT-TEST-RISKS**：先列风险和对应反例或不适用理由。长回归前验证高风险假设，保留缺口。
+- **GT-TEST-ORACLE**：按业务输入断言可见终态，退出码和日志只辅助定位。
 - **GT-TEST-TDD**：行为变更先 `gt tdd red <T> --test <文件> --expect "<失败特征>" -- <命令>`，测试数据也用 --test 绑定。核对失败后改范围内实现，`gt tdd green <T>` 重跑原命令。
 - **GT-TEST-RED-STATES**：仅 red_verified 有效。red_observed 可先开发，收尾前用 `gt tdd confirm <R> --expect "<失败特征>"` 核对原日志。缺命令、超时或通过均无效。
 - **GT-TEST-IMMUTABLE**：测试摘要不变，实现摘要须变。改测试须重新 Red，不放宽断言。增补用例另写文件，记 affected。
@@ -20,7 +20,7 @@ title: 工作规则
 ## 范围与授权
 
 - **GT-CORE-SCOPE**：用 `gt diff` 核对范围。越界发现只汇报。新仓库、系统、动作类别或实质范围变化先停下说明。
-- **GT-CORE-AUTH**：外部写入首次取得明确授权，`gt auth grant --actions ... --scope ... --repo <仓库>` 记录。每次执行前 `gt auth check <动作>` 核对动作、有效期和仓库，另核范围文字。范围内不重复询问。
+- **GT-CORE-AUTH**：外部写入首次取得明确授权，`gt auth grant --actions ... --scope ... --repo <仓库>` 记录。每次实发前 `gt auth check <动作>` 核范围、撤权、期限和仓库，已授权不重复问。
 - **GT-CORE-IRREVERSIBLE**：merge、tag、release、deploy、delete、force-push、数据库写入前预览动作、目标和回滚办法。
 - **GT-CORE-DATA**：先备份，优先可逆迁移。DROP、TRUNCATE、无 WHERE 的 DELETE/UPDATE、不可逆迁移只执行用户当场批准的那一条。
 - **GT-CORE-SECRETS**：不读取、打印或导出凭证和令牌，不写入命令、日志或产物。不绕过平台保护，沿用仓库 remote。

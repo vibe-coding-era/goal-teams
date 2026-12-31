@@ -217,6 +217,9 @@ def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,
     gate_status["integrity"] = "failed" if problems or state.unknown_events else "passed"
     graph_problems = graph_contract.completion_problems(state)
     graph_invalid = graph_contract.structural_problems(state)
+    if state.dispatches or state.dispatch_constraints or state.dispatch_archive:
+        from . import dispatch
+        graph_problems.extend(dispatch.problems(state, release=release or published))
     reasons.extend(graph_problems)
     gate_status["task_graph"] = "failed" if graph_problems else "passed"
     interrupted = run_recovery.open_interruptions(snapshot)
@@ -359,6 +362,14 @@ def evaluate(snapshot: Snapshot, gates: Optional[Dict[str, GateRule]] = None,
 
     # --- goal-level reviews: audit, security -----------------------------------------------------
     latest = latest_goal_reviews(state)
+    from .checks import audit_basis, managed
+    if managed(state):
+        basis = audit_basis(state, snapshot.diff.get("head"))
+        for by, review in latest.items():
+            if (by in AUDITORS and review.get("verdict") == "pass"
+                    and (review.get("binds") or {}).get("audit") != basis):
+                reasons.append("审计后验收依据已变，请重新审核。")
+                latest[by] = dict(review, binds={})
     for by, review in latest.items():
         if review.get("verdict") == "fail":
             reasons.append("目标评审未通过：%s：%s" % (by, review.get("note") or ""))

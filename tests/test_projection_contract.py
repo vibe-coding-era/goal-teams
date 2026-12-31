@@ -36,9 +36,9 @@ class SpecificationTests(unittest.TestCase):
                        consumer_refs=["criterion:C2"], forbidden_scope=["private/**"],
                        exit_condition={"required_receipt_types": ["review"], "on_budget_exhaustion": "blocked"})
         self.assertEqual(set(changes), set(models.SPEC_FIELDS))
-        self.assertEqual(set(changes) | {"release_stage"}, STRUCTURAL_KEYS)
+        self.assertEqual(set(changes) | {"release_stage", "delivery_kind"}, STRUCTURAL_KEYS)
         self.assertEqual(STRUCTURAL_KEYS | {"id", "title", "priority"}, set(models.TASK_INPUT_FIELDS))
-        for key, value in dict(changes, title="new", priority="P0", release_stage="release_readback").items():
+        for key, value in dict(changes, title="new", priority="P0", delivery_kind="feature", release_stage="release_readback").items():
             with self.subTest(field=key):
                 s = goal()
                 emit(s, "task.add", id="A", title="A")
@@ -50,7 +50,7 @@ class SpecificationTests(unittest.TestCase):
                 self.assertEqual(s.plan["revision"], 2 + int(structural))
                 self.assertEqual(old != checks.spec_digest(s.tasks["A"]), structural)
                 self.assertEqual(s.tasks["A"].updated_seq, 4)
-                if key != "release_stage":  # the complete staged chain has its own release suite
+                if key not in ("release_stage", "delivery_kind"):  # the complete staged chain has its own release suite
                     self.assertEqual(baseline["sha256"] != graph.compile_state(s)["sha256"], structural)
                 emit(s, "task.edit", id="A", changes={key: value}, bound_delivery=True)
                 self.assertEqual(s.plan["revision"], 2 + int(structural))

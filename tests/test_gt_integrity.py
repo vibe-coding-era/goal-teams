@@ -891,15 +891,35 @@ class ExternalReviewTests(unittest.TestCase):
         repo = self.repo
         medium_goal(repo, tdd=False)
         repo.ok("plan", "apply")
-        slow = subprocess.Popen([sys.executable, str(GT), "run", "T1", "--kind", "affected", "--",
-                                 sys.executable, "-c", "import time; time.sleep(2.5)"], cwd=repo.path,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                env=dict(os.environ, GT_NOW="2026-10-18T08:00:00Z"))
-        time.sleep(0.6)
-        repo.ok("goal", "g2", "--done", "d", "--size", "medium", "--replace")
-        repo.ok("task", "add", "T1", "new T1", "--owner", "goal_backend", "--validator", "goal_reviewer",
-                "--scope", "src/calc.py", "--accept", "a", "--exit", "e")
-        _, err = slow.communicate(timeout=30)
+        # Wait for the executable itself. A run.started event alone precedes the
+        # final authorization check and does not prove that a process was launched.
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            ready, release = Path(folder) / "started", Path(folder) / "release"
+            code = """from pathlib import Path
+import sys, time
+Path(sys.argv[1]).touch()
+limit = time.monotonic() + 45
+while not Path(sys.argv[2]).exists():
+    if time.monotonic() > limit:
+        raise SystemExit(1)
+    time.sleep(0.05)
+"""
+            slow = subprocess.Popen([sys.executable, str(GT), "run", "T1", "--kind", "affected", "--",
+                                     sys.executable, "-c", code, str(ready), str(release)], cwd=repo.path,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    env=dict(os.environ, GT_NOW="2026-10-18T08:00:00Z"))
+            try:
+                end = time.monotonic() + 30
+                while not ready.exists() and slow.poll() is None and time.monotonic() < end:
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists(), "old process did not start")
+                repo.ok("goal", "g2", "--done", "d", "--size", "medium", "--replace")
+                repo.ok("task", "add", "T1", "new T1", "--owner", "goal_backend", "--validator", "goal_reviewer",
+                        "--scope", "src/calc.py", "--accept", "a", "--exit", "e")
+            finally:
+                release.touch()
+                _, err = slow.communicate(timeout=30)
         self.assertEqual(slow.returncode, 0)
         self.assertIn("被替换", err)
         sys.path.insert(0, str(SCRIPTS))
